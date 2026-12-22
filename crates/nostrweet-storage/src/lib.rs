@@ -57,7 +57,9 @@ impl<C: Clock> FileStorage<C> {
     fn format_tweet_timestamp(created_at: &CreatedAt) -> Result<String> {
         let parsed = OffsetDateTime::parse(created_at.as_str(), &Rfc3339)
             .with_context(|| format!("Failed to parse tweet created_at {created_at}"))?;
-        let format = time::format_description::parse("[year][month][day]_[hour][minute][second]")?;
+        let format = time::format_description::parse_borrowed::<2>(
+            "[year][month][day]_[hour][minute][second]",
+        )?;
         parsed
             .format(&format)
             .context("Failed to format tweet timestamp")
@@ -69,7 +71,9 @@ impl<C: Clock> FileStorage<C> {
             .with_context(|| format!("Timestamp {now} does not fit in i64"))?;
         let parsed = OffsetDateTime::from_unix_timestamp(raw)
             .with_context(|| format!("Failed to parse timestamp {now}"))?;
-        let format = time::format_description::parse("[year][month][day][hour][minute][second]")?;
+        let format = time::format_description::parse_borrowed::<2>(
+            "[year][month][day][hour][minute][second]",
+        )?;
         parsed
             .format(&format)
             .context("Failed to format profile timestamp")
