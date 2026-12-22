@@ -706,7 +706,8 @@ fn format_timestamp(timestamp: UnixTimestamp) -> String {
     let Ok(parsed) = OffsetDateTime::from_unix_timestamp(raw) else {
         return "Unknown".to_string();
     };
-    let Ok(format) = format_description::parse("[year]-[month]-[day] [hour]:[minute]:[second]")
+    let Ok(format) =
+        format_description::parse_borrowed::<2>("[year]-[month]-[day] [hour]:[minute]:[second]")
     else {
         return "Unknown".to_string();
     };
