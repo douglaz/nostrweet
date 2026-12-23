@@ -25,11 +25,12 @@ This directory contains automated workflows for the Nostrweet project, all power
   - `update-lock-file`: Checks for available dependency updates
 
 ### 3. **Release (`release.yml`)**
-- **Triggers**: Tags starting with 'v', manual dispatch
+- **Triggers**: Tags starting with 'v', manual dispatch, pull requests that change it (test run, publishes nothing)
 - **Purpose**: Automated release creation and distribution
 - **Jobs**:
-  - `create-release`: Creates GitHub release with release notes
+  - `prepare`: Checks the tag and finds the commit to release
   - `build-release`: Builds release binaries with install scripts
+  - `create-release`: Creates the GitHub release with all its files
   - `notify-discord`: Sends Discord notifications (when configured)
 
 ### 4. **Dependencies (`dependencies.yml`)**
@@ -119,9 +120,8 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 ### Release Process
 1. Create and push a git tag: `git tag v1.0.0 && git push origin v1.0.0`
-2. Release workflow automatically creates GitHub release
-3. Binaries are built and uploaded
-4. Release notes are generated
+2. The release workflow builds and packages the binaries
+3. It publishes the GitHub release once every file is uploaded
 
 ## 📊 Monitoring
 
@@ -132,6 +132,6 @@ cargo build --release --target x86_64-unknown-linux-musl
 
 ## 🔗 Related Documentation
 
-- [CLAUDE.md](../CLAUDE.md): Development guide with build commands
-- [README.md](../README.md): User documentation
-- [flake.nix](../flake.nix): Nix development environment
+- [CONVENTIONS.md](../../CONVENTIONS.md): Code conventions
+- [README.md](../../README.md): User documentation
+- [flake.nix](../../flake.nix): Nix development environment
