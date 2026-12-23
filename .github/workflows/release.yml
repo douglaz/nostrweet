@@ -14,37 +14,48 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+permissions:
+  contents: read
+
+# Two runs for one tag must not upload at the same time.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   create-release:
     name: Create Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
-      upload_url: ${{ steps.create_release.outputs.upload_url }}
       version: ${{ steps.get_version.outputs.version }}
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Get version
         id: get_version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.tag }}"
-          else
-            VERSION=${GITHUB_REF#refs/tags/}
+          VERSION="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="${VERSION#refs/tags/}"
+          if [[ ! "$VERSION" =~ ^v[A-Za-z0-9._+@-]+$ ]] || ! git check-ref-format "refs/tags/$VERSION"; then
+            echo "::error::Invalid release tag"
+            exit 1
           fi
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Version: $VERSION"
 
       - name: Create Release
-        id: create_release
-        uses: actions/create-release@v1
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ steps.get_version.outputs.version }}
-          release_name: Nostrweet ${{ steps.get_version.outputs.version }}
-          body: |
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.get_version.outputs.version }}
+          NOTES: |
             ## 🐦➡️🟣 Nostrweet ${{ steps.get_version.outputs.version }}
             
             A Rust CLI tool for downloading tweets and publishing them to Nostr relays.
@@ -87,8 +98,7 @@ jobs:
             ---
             
             Built with Nix ❄️ and lots of ☕
-          draft: false
-          prerelease: false
+        run: gh release create "$VERSION" --target "$GITHUB_SHA" --title "Nostrweet $VERSION" --notes "$NOTES"
 
   build-release:
     name: Build Release
@@ -101,10 +111,12 @@ jobs:
           - x86_64-unknown-linux-musl
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Build release binary
         run: |
@@ -125,22 +137,24 @@ jobs:
           ls -la target/${{ matrix.target }}/release/nostrweet
 
       - name: Create release package
+        env:
+          PACKAGE: nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}
         run: |
           cd target/${{ matrix.target }}/release
           
           # Create directory structure
-          mkdir -p nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}
+          mkdir -p "$PACKAGE"
           
           # Copy binary
-          cp nostrweet nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
+          cp nostrweet "$PACKAGE"/
           
           # Copy documentation
-          cp ../../../README.md nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
-          cp ../../../LICENSE nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
-          cp ../../../CLAUDE.md nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
+          cp ../../../README.md "$PACKAGE"/
+          cp ../../../LICENSE "$PACKAGE"/
+          cp ../../../CLAUDE.md "$PACKAGE"/
           
           # Create install script
-          cat > nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/install.sh << 'EOF'
+          cat > "$PACKAGE"/install.sh << 'EOF'
           #!/bin/bash
           set -euo pipefail
           
@@ -175,81 +189,99 @@ jobs:
           fi
           EOF
           
-          chmod +x nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/install.sh
+          chmod +x "$PACKAGE"/install.sh
           
           # Create archive
-          tar -czf nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz \
-            nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
+          tar -czf "$PACKAGE".tar.gz \
+            "$PACKAGE"/
           
           # Move to repo root
-          mv nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz ../../../
+          mv "$PACKAGE".tar.gz ../../../
 
       - name: Generate checksums
+        env:
+          PACKAGE: nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}
         run: |
           cd target/${{ matrix.target }}/release
           
           # Generate SHA256 checksums
-          sha256sum ../../../nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz > \
-            ../../../nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz.sha256
+          sha256sum ../../../"$PACKAGE".tar.gz > \
+            ../../../"$PACKAGE".tar.gz.sha256
           
           echo "📊 Package info:"
-          ls -la ../../../nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.*
-          cat ../../../nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz.sha256
+          ls -la ../../../"$PACKAGE".*
+          cat ../../../"$PACKAGE".tar.gz.sha256
 
-      - name: Upload Release Asset (Binary)
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          upload_url: ${{ needs.create-release.outputs.upload_url }}
-          asset_path: ./nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz
-          asset_name: nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz
-          asset_content_type: application/gzip
+          name: release-${{ matrix.target }}
+          path: |
+            nostrweet-*.tar.gz
+            nostrweet-*.tar.gz.sha256
+          if-no-files-found: error
 
-      - name: Upload Release Asset (Checksum)
-        uses: actions/upload-release-asset@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  upload-assets:
+    name: Upload Release Assets
+    needs: [create-release, build-release]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          upload_url: ${{ needs.create-release.outputs.upload_url }}
-          asset_path: ./nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz.sha256
-          asset_name: nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}.tar.gz.sha256
-          asset_content_type: text/plain
+          pattern: release-*
+          path: dist
+          merge-multiple: true
 
+      - name: Upload assets to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          # On a retry, upload only what is missing. Never replace a published file.
+          # First clear the empty assets that a failed upload can leave behind.
+          gh release view "$VERSION" --json assets --jq '.assets[] | select(.state != "uploaded") | .apiUrl' > leftovers.txt
+          while read -r url; do gh api --method DELETE "$url"; done < leftovers.txt
+          gh release view "$VERSION" --json assets --jq '.assets[] | select(.state == "uploaded") | .name' > published.txt
+          for file in dist/*; do
+            name="${file##*/}"
+            if grep -Fxq -- "$name" published.txt; then
+              gh release download "$VERSION" --pattern "$name" --dir published
+              cmp "$file" "published/$name"
+            else
+              gh release upload "$VERSION" "$file"
+            fi
+          done
 
   notify-discord:
     name: Notify Discord
-    needs: [create-release, build-release]
+    needs: [create-release, upload-assets]
     runs-on: ubuntu-latest
     if: success()
     steps:
       - name: Discord notification
+        env:
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+          RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.create-release.outputs.version }}
+          DOCS_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
         run: |
-          if [ -n "${{ secrets.DISCORD_WEBHOOK_URL }}" ]; then
-            curl -H "Content-Type: application/json" \
-              -d '{
-                "embeds": [
-                  {
-                    "title": "🚀 New Nostrweet Release",
-                    "description": "Version ${{ needs.create-release.outputs.version }} has been released!",
-                    "color": 5763719,
-                    "fields": [
-                      {
-                        "name": "📦 Download",
-                        "value": "[Release Page](https://github.com/${{ github.repository }}/releases/tag/${{ needs.create-release.outputs.version }})",
-                        "inline": true
-                      },
-                      {
-                        "name": "📖 Docs",
-                        "value": "[Documentation](https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/)",
-                        "inline": true
-                      }
-                    ],
-                    "timestamp": "'$(date -u +%Y-%m-%dT%H:%M:%S.000Z)'"
-                  }
-                ]
-              }' \
-              "${{ secrets.DISCORD_WEBHOOK_URL }}"
+          if [ -n "$DISCORD_WEBHOOK_URL" ]; then
+            jq -n --arg version "$VERSION" --arg release "$RELEASE_URL" --arg docs "$DOCS_URL" '{
+              embeds: [{
+                title: "🚀 New Nostrweet Release",
+                description: "Version \($version) has been released!",
+                color: 5763719,
+                fields: [
+                  {name: "📦 Download", value: "[Release Page](\($release))", inline: true},
+                  {name: "📖 Docs", value: "[Documentation](\($docs))", inline: true}
+                ],
+                timestamp: (now | todate)
+              }]
+            }' | curl -H "Content-Type: application/json" --data-binary @- "$DISCORD_WEBHOOK_URL"
           else
             echo "ℹ️  Discord webhook not configured"
           fi

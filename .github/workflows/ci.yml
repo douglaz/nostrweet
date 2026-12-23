@@ -15,16 +15,21 @@ env:
   # Enable full backtraces for tests
   RUST_BACKTRACE: full
 
+permissions:
+  contents: read
+
 jobs:
   check:
     name: Check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Check Rust formatting
         run: nix develop -c cargo fmt --all -- --check
@@ -49,10 +54,12 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Build project
         run: nix develop -c just build
@@ -83,10 +90,12 @@ jobs:
           - x86_64-unknown-linux-musl
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Build for ${{ matrix.target }}
         run: |
@@ -97,7 +106,7 @@ jobs:
           fi
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nostrweet-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/nostrweet
@@ -111,10 +120,12 @@ jobs:
     needs: [check, test, build]
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Run final checks (lint + clippy + tests)
         run: nix develop -c just final-check
@@ -125,10 +136,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Install cargo-audit
         run: nix develop -c cargo install --locked cargo-audit
@@ -151,10 +164,12 @@ jobs:
           - x86_64-unknown-linux-musl
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Build release binary
         run: nix develop -c cargo build --release --target ${{ matrix.target }}
@@ -166,11 +181,11 @@ jobs:
       - name: Create release archive
         run: |
           cd target/${{ matrix.target }}/release
-          tar -czf nostrweet-${{ github.ref_name }}-${{ matrix.target }}.tar.gz nostrweet
-          mv nostrweet-${{ github.ref_name }}-${{ matrix.target }}.tar.gz ../../../
+          tar -czf "nostrweet-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" nostrweet
+          mv "nostrweet-${GITHUB_REF_NAME}-${{ matrix.target }}.tar.gz" ../../../
 
       - name: Upload release artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nostrweet-${{ github.ref_name }}-${{ matrix.target }}
           path: nostrweet-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
@@ -178,7 +193,7 @@ jobs:
 
       - name: Create GitHub Release
         if: matrix.target == 'x86_64-unknown-linux-musl' # Only create release once
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             nostrweet-${{ github.ref_name }}-x86_64-unknown-linux-gnu.tar.gz
