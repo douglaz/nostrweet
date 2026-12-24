@@ -132,7 +132,7 @@ impl ApifySource {
             .with_context(|| format!("Failed to read the Apify response (HTTP {status})"))?;
         if !status.is_success() {
             let kind = classify(status);
-            let detail = error_detail(&body);
+            let detail = error_detail(&body, &self.token);
             bail!("Apify {kind} (HTTP {status}): {detail}");
         }
         serde_json::from_slice(&body).context("Apify returned something other than a JSON array")
@@ -150,8 +150,9 @@ fn classify(status: StatusCode) -> &'static str {
     }
 }
 
-/// Apify's own error message, or the start of whatever came back instead.
-fn error_detail(body: &[u8]) -> String {
+/// Apify's own error message, or the start of whatever came back instead. The token is removed in
+/// case the server or a proxy echoes the request.
+fn error_detail(body: &[u8], token: &str) -> String {
     let text = String::from_utf8_lossy(body);
     let message = serde_json::from_slice::<Value>(body)
         .ok()
@@ -159,6 +160,7 @@ fn error_detail(body: &[u8]) -> String {
     message
         .as_deref()
         .unwrap_or(&text)
+        .replace(token, "<redacted>")
         .chars()
         .take(300)
         .collect()

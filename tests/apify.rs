@@ -221,8 +221,9 @@ async fn classifies_http_errors() -> Result<()> {
         (429, "rate limit reached"),
         (502, "server error"),
     ] {
-        // An array body: only the status says that this is not a result.
-        let server = HttpMock::start(move |_, _| Response::new(status, "[]")).await?;
+        // An array body: only the status says that this is not a result. It echoes the token.
+        let body = r#"["Bearer secret-token"]"#;
+        let server = HttpMock::start(move |_, _| Response::new(status, body)).await?;
         let source = ApifySource::new(ApifyPreset::DanekTimeline, &server.url, "secret-token")?;
         let error = source.fetch_timeline(&query).await.err();
         let error = format!("{error:?}");
