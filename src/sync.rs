@@ -169,6 +169,23 @@ impl Outbox {
         Ok(media)
     }
 
+    /// Publish the relay list if it changed, or regardless when `resend` is set.
+    async fn sync_relay_list(&self, store: &Store, handle: &str, resend: bool) -> Result<()> {
+        let relays = &self.relays;
+        let hash = hex::encode(Sha256::digest(format!("{relays:?}")));
+        if !resend && store.account(handle)?.last_relay_list_hash.as_ref() == Some(&hash) {
+            return Ok(());
+        }
+        let keys = self.mnemonic.derive_keys(handle)?;
+        self.publisher
+            .publish_relay_list(&keys, relays)
+            .await
+            .with_context(|| format!("Failed to publish the relay list of @{handle}"))?;
+        store.record_relay_list(handle, &hash)?;
+        info!("Published the relay list of @{handle}");
+        Ok(())
+    }
+
     /// Publish the profile and relay list if they changed or were last sent over a day ago.
     pub async fn sync_profile(
         &self,
@@ -178,26 +195,20 @@ impl Outbox {
     ) -> Result<()> {
         let handle = &profile.handle;
         let metadata = format_profile(profile);
-        let relays = &self.relays;
-        let hash = hex::encode(Sha256::digest(format!("{metadata}\n{relays:?}")));
+        let hash = hex::encode(Sha256::digest(&metadata));
         let account = store.account(handle)?;
-        if account.last_profile_hash.as_ref() == Some(&hash)
-            && !is_stale(account.last_profile_sync_at, now)
-        {
-            return Ok(());
+        let is_unchanged = account.last_profile_hash.as_ref() == Some(&hash);
+        if is_unchanged && !is_stale(account.last_profile_sync_at, now) {
+            return self.sync_relay_list(store, handle, false).await;
         }
         let keys = self.mnemonic.derive_keys(handle)?;
         self.publisher
             .publish_profile(&keys, &metadata)
             .await
             .with_context(|| format!("Failed to publish the profile of @{handle}"))?;
-        self.publisher
-            .publish_relay_list(&keys, relays)
-            .await
-            .with_context(|| format!("Failed to publish the relay list of @{handle}"))?;
         store.record_profile_sync(handle, &hash, now)?;
         info!("Published the profile of @{handle}");
-        Ok(())
+        self.sync_relay_list(store, handle, is_unchanged).await
     }
 
     /// Fetch and publish the profile once a day, or after an hour if that failed: each fetch can
@@ -209,6 +220,10 @@ impl Outbox {
         handle: &str,
         now: i64,
     ) -> Result<()> {
+        // Apart from the profile, which may not be due or not be available.
+        if let Err(error) = self.sync_relay_list(store, handle, false).await {
+            warn!("{error:#}");
+        }
         let account = store.account(handle)?;
         if !is_stale(account.last_profile_sync_at, now) {
             return Ok(());

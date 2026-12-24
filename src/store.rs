@@ -291,6 +291,17 @@ impl Store {
         Ok(())
     }
 
+    pub fn record_relay_list(&self, handle: &str, hash: &str) -> Result<()> {
+        self.ensure_account(handle)?;
+        self.conn
+            .execute(
+                "UPDATE accounts SET last_relay_list_hash = ?2 WHERE handle = ?1",
+                params![handle, hash],
+            )
+            .with_context(|| format!("Failed to record the relay list of @{handle}"))?;
+        Ok(())
+    }
+
     /// Set when the last profile sync counts as done, without recording a published profile.
     pub fn backdate_profile_sync(&self, handle: &str, synced_at: i64) -> Result<()> {
         self.ensure_account(handle)?;

@@ -307,6 +307,32 @@ async fn backoff_starts_when_an_attempt_fails() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test]
+async fn a_new_relay_list_is_published_without_a_profile() -> Result<()> {
+    let relay = MockPublisher::default();
+    let store = Store::open_in_memory()?;
+    let source = Timelines {
+        posts: Vec::new(),
+        limits: Mutex::default(),
+    };
+    let lists = [
+        vec!["wss://relay.example"],
+        vec!["wss://relay.example", "wss://new.example"],
+    ];
+    for (minutes, relays) in [(0, &lists[0]), (1, &lists[1]), (2, &lists[1])] {
+        let toml = format!("accounts = ['nasa']\nrelays = {relays:?}\nmnemonic = '{MNEMONIC}'");
+        let config = Config::parse(&toml, |_| None)?;
+        let outbox = outbox(&config, &relay)?;
+        // The source has no profile, and the minimal one is not due again for a day.
+        refresh_profiles(&config, &store, &source, &outbox, NOW + minutes * 60).await;
+    }
+    let accepted = relay.accepted();
+    let published: Vec<_> = accepted.relay_lists.iter().map(|(_, list)| list).collect();
+    assert_eq!(published, [&lists[0], &lists[1]]);
+    assert_eq!(accepted.profiles.len(), 1);
+    Ok(())
+}
+
 struct SlowOutage;
 
 #[async_trait]
