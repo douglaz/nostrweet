@@ -4,6 +4,7 @@
 
 pub mod format;
 pub mod keys;
+pub mod media;
 pub mod model;
 pub mod nostr;
 pub mod source;
