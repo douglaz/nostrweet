@@ -47,7 +47,7 @@ jobs:
           body: |
             ## 🐦➡️🟣 Nostrweet ${{ steps.get_version.outputs.version }}
             
-            A Rust CLI tool for downloading tweets and publishing them to Nostr relays.
+            Mirrors X (Twitter) posts, media and profiles to Nostr relays.
             
             ### 📦 Installation
             
@@ -63,26 +63,15 @@ jobs:
             
             ### 🚀 Quick Start
             
-            1. Set your Twitter API token:
-               ```bash
-               export TWITTER_BEARER_TOKEN=your_token_here
-               ```
+            ```bash
+            ./nostrweet init-config   # then edit nostrweet.toml
+            export APIFY_TOKEN=...
+            export NOSTRWEET_MNEMONIC="..."
+            ./nostrweet sync --dry-run
+            ./nostrweet daemon
+            ```
             
-            2. Download a tweet:
-               ```bash
-               ./nostrweet fetch-tweet 1234567890
-               ```
-            
-            3. Post to Nostr:
-               ```bash
-               ./nostrweet post-tweet-to-nostr 1234567890 --relays wss://relay.example.com
-               ```
-            
-            ### 📖 Documentation
-            
-            - [User Guide](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/README.md)
-            - [Development Guide](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/CLAUDE.md)
-            - [API Documentation](https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/)
+            See the [README](https://github.com/${{ github.repository }}/blob/${{ steps.get_version.outputs.version }}/README.md) for details.
             
             ---
             
@@ -118,7 +107,7 @@ jobs:
           ls -la target/${{ matrix.target }}/release/nostrweet
           
           # Test that binary works
-          nix develop -c ./target/${{ matrix.target }}/release/nostrweet --version || echo "Binary test failed"
+          nix develop -c ./target/${{ matrix.target }}/release/nostrweet --version
 
       - name: Strip binary (musl only)
         if: matrix.target == 'x86_64-unknown-linux-musl'
@@ -140,7 +129,7 @@ jobs:
           # Copy documentation
           cp ../../../README.md nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
           cp ../../../LICENSE nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
-          cp ../../../CLAUDE.md nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
+          cp ../../../nostrweet.example.toml nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/
           
           # Create install script
           cat > nostrweet-${{ needs.create-release.outputs.version }}-${{ matrix.target }}/install.sh << 'EOF'
@@ -240,11 +229,6 @@ jobs:
                       {
                         "name": "📦 Download",
                         "value": "[Release Page](https://github.com/${{ github.repository }}/releases/tag/${{ needs.create-release.outputs.version }})",
-                        "inline": true
-                      },
-                      {
-                        "name": "📖 Docs",
-                        "value": "[Documentation](https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/)",
                         "inline": true
                       }
                     ],

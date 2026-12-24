@@ -19,17 +19,7 @@ db-path = "~/.cargo/advisory-db"
 # The url(s) of the advisory databases to use
 db-urls = ["https://github.com/rustsec/advisory-db"]
 # A list of advisory IDs to ignore
-ignore = [
-    # instant is unmaintained but only used by backoff crate for tokio feature
-    # This is not a security vulnerability, just an unmaintained crate
-    "RUSTSEC-2024-0384",
-    # backoff is unmaintained but still works fine for our use case
-    # We can consider migrating to backon in the future
-    "RUSTSEC-2025-0012",
-    # dotenv is unmaintained but we're only using it for dev environments
-    # Consider migrating to dotenvy in the future
-    "RUSTSEC-2021-0141",
-]
+ignore = []
 
 [licenses]
 # The confidence threshold for detecting licenses from license text
