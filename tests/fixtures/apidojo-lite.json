@@ -1,0 +1,77 @@
+[
+  {
+    "type": "tweet",
+    "id": "2001",
+    "url": "https://x.com/NASA/status/2001",
+    "twitterUrl": "https://twitter.com/NASA/status/2001",
+    "text": "Look at this https://t.co/quoted1",
+    "createdAt": "Sat Jan 10 12:00:00 +0000 2026",
+    "isReply": false,
+    "isRetweet": false,
+    "isQuote": true,
+    "author": { "type": "user", "userName": "NASA", "name": "NASA", "description": "Space" },
+    "entities": {
+      "urls": [
+        {
+          "url": "https://t.co/quoted1",
+          "expanded_url": "https://twitter.com/esa/status/555",
+          "display_url": "x.com/esa/status/555"
+        }
+      ],
+      "user_mentions": [],
+      "hashtags": []
+    },
+    "quotedTweet": {
+      "type": "tweet",
+      "id": "555",
+      "text": "Ariane &amp; friends",
+      "createdAt": "Sat Jan 10 10:00:00 +0000 2026",
+      "author": { "userName": "esa", "name": "ESA" }
+    }
+  },
+  {
+    "type": "tweet",
+    "id": "2002",
+    "url": "https://x.com/NASA/status/2002",
+    "text": "RT @esa: A long text that gets cut o…",
+    "createdAt": "Sat Jan 10 13:00:00 +0000 2026",
+    "isRetweet": true,
+    "author": { "userName": "NASA", "name": "NASA" },
+    "retweetedTweet": {
+      "id": "556",
+      "text": "A long text that gets cut off without the original https://t.co/pic1",
+      "createdAt": "Sat Jan 10 09:00:00 +0000 2026",
+      "author": { "userName": "esa", "name": "ESA" },
+      "extendedEntities": {
+        "media": [
+          {
+            "type": "video",
+            "url": "https://t.co/pic1",
+            "expanded_url": "https://twitter.com/esa/status/556/video/1",
+            "media_url_https": "https://pbs.twimg.com/thumb.jpg",
+            "video_info": {
+              "variants": [
+                { "content_type": "application/x-mpegURL", "url": "https://video.twimg.com/v.m3u8" },
+                { "bitrate": 256000, "content_type": "video/mp4", "url": "https://video.twimg.com/low.mp4" },
+                { "bitrate": 2176000, "content_type": "video/mp4", "url": "https://video.twimg.com/high.mp4" }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "tweet",
+    "id": "2003",
+    "url": "https://x.com/NASA/status/2003",
+    "text": "@NASAHubble Agreed!",
+    "createdAt": "Sat Jan 10 14:00:00 +0000 2026",
+    "isReply": true,
+    "inReplyToTweetId": "444",
+    "inReplyToUsername": "NASAHubble",
+    "author": { "userName": "NASA", "name": "NASA" },
+    "media": ["https://pbs.twimg.com/media/B1.jpg"],
+    "entities": { "user_mentions": [{ "screen_name": "NASAHubble" }] }
+  }
+]
