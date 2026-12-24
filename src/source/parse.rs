@@ -127,10 +127,21 @@ fn post(source: &str, item: &Value, fallback_handle: Option<&str>) -> Result<Can
 
 /// Parse a profile item; `None` if it does not look like one.
 pub fn profile(item: &Value) -> Option<AuthorProfile> {
-    let is_post = ["text", "fullText", "full_text"]
-        .iter()
-        .any(|key| item.get(key).is_some());
-    if is_post {
+    // Media-only posts can come without a text. A creation date alone says nothing: accounts
+    // have one too.
+    let is_post = [
+        "text",
+        "fullText",
+        "full_text",
+        "tweet_id",
+        "tweetId",
+        "media",
+        "mediaUrls",
+        "author",
+    ]
+    .iter()
+    .any(|key| item.get(key).is_some());
+    if is_post || status_url_parts(item).is_some() {
         return None;
     }
     let profile = AuthorProfile {
@@ -380,4 +391,32 @@ fn media_item(value: &Value) -> Option<MediaItem> {
         url,
         mime_type: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_post_without_text_is_not_a_profile() -> Result<()> {
+        let date = "Sat Jan 10 12:00:00 +0000 2026";
+        let media = json!([{ "media_url_https": "https://pbs.twimg.com/media/A1.jpg" }]);
+        for item in [
+            json!({ "tweet_id": "1", "created_at": date, "screen_name": "NASA", "name": "NASA",
+                    "media": media }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "media": media }),
+            json!({ "id": "1", "createdAt": date, "username": "NASA", "name": "NASA",
+                    "url": "https://x.com/NASA/status/1" }),
+        ] {
+            assert_eq!(profile(&item), None, "{item}");
+            assert_eq!(post("test", &item, None)?.id, "1");
+        }
+        // Accounts have an id, a creation date and a URL as well.
+        let account = json!({ "id": "1", "created_at": date, "screen_name": "NASA",
+                              "name": "NASA", "url": "https://x.com/NASA" });
+        assert!(profile(&account).is_some());
+        Ok(())
+    }
 }
