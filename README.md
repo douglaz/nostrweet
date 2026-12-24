@@ -1,291 +1,103 @@
-# Nostrweet
+# nostrweet
 
-[![CI](https://github.com/douglaz/nostrweet/actions/workflows/ci.yml/badge.svg)](https://github.com/douglaz/nostrweet/actions/workflows/ci.yml)
-[![Integration Tests](https://github.com/douglaz/nostrweet/actions/workflows/integration-tests.yml/badge.svg)](https://github.com/douglaz/nostrweet/actions/workflows/integration-tests.yml)
+Mirrors X (Twitter) accounts to Nostr. Every mirrored account gets its own Nostr identity, with
+its posts, media and profile published to the relays you choose.
 
-A Rust CLI tool that downloads tweets with their media from Twitter and seamlessly publishes them to Nostr relays. Combines Twitter archiving functionality with Nostr social media publishing, enabling users to migrate their Twitter content to decentralized protocols.
+- **No lost posts.** Posts go into a SQLite outbox before anything is published. A failed
+  publish is retried with backoff until a relay accepts it.
+- **No duplicates.** Posts are stored once by id, and relays are checked before publishing.
+- **Pluggable sources.** Three Apify actors or a local JSON file, behind one small trait.
+- **Media re-hosting.** Images and videos can be uploaded to Blossom servers.
+- **One secret for all keys.** Account keys are derived from a single BIP39 mnemonic.
 
-## Key Features
-
-### Twitter Integration
-- Download individual tweets by URL or ID with all associated media
-- Fetch multiple tweets from user timelines with smart pagination
-- Download user profiles with comprehensive metadata
-- Support for all media types (images, videos, GIFs)
-- Smart caching system to avoid duplicate downloads
-- Handle retweets, replies, and quoted tweets with full context
-- High-quality media downloads with automatic format selection
-
-### Nostr Integration
-- Convert tweets to Nostr events with proper formatting
-- Post tweets and profiles to multiple Nostr relays simultaneously
-- Upload media to Blossom servers for decentralized storage
-- Support for referenced tweets with media URL expansion
-- Deterministic event IDs for consistency
-- Relay list management and updates
-- Private key management with secure key generation
-
-### Data Management
-- Efficient local caching with deduplication
-- JSON storage for all tweet metadata
-- Media file organization with descriptive naming
-- Profile caching and incremental updates
-- Comprehensive logging and error handling
-
-## Requirements
-
-- **Rust 2021 edition**
-- **Twitter API Bearer Token** (set as `TWITTER_BEARER_TOKEN` environment variable)
-- **Nostr mnemonic** (BIP39; required for posting to Nostr)
-
-## Installation
+## Quick start
 
 ```bash
-git clone https://github.com/yourusername/nostrweet.git
-cd nostrweet
-cargo build --release
+cargo install --path .        # or: nix build
+
+nostrweet init-config         # writes nostrweet.toml; set your accounts and relays
+export APIFY_TOKEN="..."
+export NOSTRWEET_MNEMONIC="twelve or more BIP39 words"
+
+nostrweet sync --dry-run      # fetch and print the notes, publish nothing
+nostrweet sync                # mirror once
+nostrweet daemon              # keep mirroring
 ```
 
-## Environment Setup
+`sync --dry-run` still runs the Apify actor, which Apify bills.
 
-Create a `.env` file in the project root:
-
-```bash
-TWITTER_BEARER_TOKEN=your_twitter_bearer_token
-NOSTRWEET_MNEMONIC="abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-RUST_LOG=info  # Optional: debug, trace for more verbose output
-NOSTRWEET_DATA_DIR=./downloads  # Optional: data directory for all storage
-```
-
-## Usage
-
-### Global Options
-- `-o, --data-dir <DIR>`: Specify the directory to save all data (tweets, media, profiles) (default: `./downloads`)
-- `-v, --verbose`: Enable verbose output logging
-- `-h, --help`: Display help information
-- `-V, --version`: Show version information
+Back up the mnemonic. The same mnemonic and handle always give the same Nostr key, and nothing
+else can recover it.
 
 ## Commands
 
-### Twitter Operations
+| Command | What it does |
+|---------|--------------|
+| `sync` | Fetch new posts and publish the queue once (`--ingest-only`, `--publish-only`, `--dry-run`) |
+| `daemon` | Poll every account on its own schedule until SIGINT or SIGTERM |
+| `import <file>` | Queue posts from a JSON file (`--preset` for Apify exports, `--publish` to send them) |
+| `status` | Show the cursor, queue counts and last error of each account |
+| `retry-failed` | Make failed posts due immediately |
+| `init-config` | Write a commented example configuration |
 
-#### Fetch Individual Tweet
+All commands read `nostrweet.toml`, or the file given with `--config`.
+
+## Configuration
+
+[`nostrweet.example.toml`](nostrweet.example.toml) documents every setting. Secrets come from
+the environment and are never accepted as flags:
+
+| Variable | Purpose |
+|----------|---------|
+| `NOSTRWEET_MNEMONIC` | BIP39 mnemonic for the account keys; needed to publish |
+| `APIFY_TOKEN` | Apify API token; needed to fetch from Apify |
+| `RUST_LOG` | Log level, `info` by default |
+
+### Sources
+
+| `preset` | Apify actor | Profiles | Only fetches new posts |
+|----------|-------------|----------|------------------------|
+| `automation-lab` | `automation-lab/twitter-scraper` | yes | by day |
+| `apidojo-lite` | `apidojo/twitter-scraper-lite` | no | by day |
+| `danek` | `danek/twitter-timeline-ppr` | no | no, always the newest posts |
+
+Without profile data, an account gets a minimal profile that says it is a mirror. To add a
+source, implement `PostSource` (`src/source/mod.rs`) and add it to `SourceConfig`
+(`src/config.rs`).
+
+### Media
+
+With `media.blossom_servers` set, media is uploaded to the first server that accepts it. If none
+does, the note links to the original URL, or waits for a retry when `require_blossom = true`.
+
+## How it works
+
+```text
+source ──> ingest ──> SQLite outbox ──> publish ──> relays
+                                           └─ media ──> Blossom
+```
+
+Each poll starts one hour before the newest known post, to catch posts that were indexed late.
+Notes keep the original post date and link back to the post on X in an `r` tag, which is also
+how existing copies are found on relays.
+
+Removing an account from the configuration stops polling it. Posts already queued are still
+published.
+
+## Docker
+
 ```bash
-# Download by URL
-nostrweet fetch-tweet https://twitter.com/username/status/1234567890
-
-# Download by ID
-nostrweet fetch-tweet 1234567890
-
-# Custom output directory
-nostrweet --data-dir /path/to/downloads fetch-tweet 1234567890
+nix build .#docker && docker load < result
+docker run --rm -v "$PWD/data:/data" -e APIFY_TOKEN -e NOSTRWEET_MNEMONIC nostrweet:latest daemon
 ```
 
-#### Fetch User Timeline
-```bash
-# Download recent tweets (default: 10)
-nostrweet user-tweets username
-
-# Download specific number of tweets
-nostrweet user-tweets --count 50 username
-
-# Download tweets from last 7 days only
-nostrweet user-tweets --days 7 username
-```
-
-#### Fetch User Profile
-```bash
-nostrweet fetch-profile username
-```
-
-#### List Downloaded Content
-```bash
-nostrweet list-tweets
-```
-
-#### Clear Cache
-```bash
-# With confirmation prompt
-nostrweet clear-cache
-
-# Force clear without confirmation
-nostrweet clear-cache --force
-```
-
-### Nostr Operations
-
-#### Post Single Tweet to Nostr
-```bash
-nostrweet post-tweet-to-nostr 1234567890 \
-  --relays ws://relay1.example.com,wss://relay2.example.com \
-  --blossom-servers https://blossom1.example.com
-```
-
-#### Post All User Tweets to Nostr
-```bash
-nostrweet post-user-to-nostr username \
-  --relays wss://relay.example.com \
-  --blossom-servers https://blossom.example.com \
-  --force  # Overwrite existing events
-```
-
-#### Post User Profile to Nostr
-```bash
-nostrweet post-profile-to-nostr username \
-  --relays wss://relay.example.com
-```
-
-#### Update Relay List
-```bash
-nostrweet update-relay-list \
-  --relays wss://relay1.example.com,wss://relay2.example.com
-```
-
-#### Show Tweet as Nostr Event
-```bash
-# Preview how a tweet will look as a Nostr event
-nostrweet show-tweet 1234567890
-```
-
-## Architecture & Technical Details
-
-### Code Organization
-- **CLI** (`crates/nostrweet-cli/`): Command parsing and orchestration
-- **Core** (`crates/nostrweet-core/`): Shared models, parsing, and formatting helpers
-- **Twitter Adapter** (`crates/nostrweet-twitter/`): Twitter API client and conversions
-- **Nostr Adapter** (`crates/nostrweet-nostr/`): Nostr relay publishing
-- **Storage** (`crates/nostrweet-storage/`): Local caching and file management
-- **Blossom** (`crates/nostrweet-blossom/`): Media uploads to Blossom servers
-
-### Data Formats
-
-#### Tweet Storage
-```
-downloads/
-├── 20240315_143022_username_1234567890.json    # Tweet metadata
-├── username_1234567890_0.jpg                   # First image
-├── username_1234567890_1.mp4                   # Video file
-└── nostr_events/
-    └── abc123...def456.json                     # Generated Nostr event
-```
-
-#### Nostr Event Format
-Tweets are converted to Nostr events with:
-- **Kind 1**: Text notes (standard Nostr posts)
-- **Proper formatting**: Tweet author, content, and media URLs
-- **Referenced content**: Replies and quotes with full context
-- **Media URLs**: Direct links to images/videos (not Twitter page links)
-- **Tags**: Reference URLs and client identification
-
-### Quality Assurance
-
-#### Testing
-- **Unit tests** covering core functionality
-- **Integration tests** with real tweet data
-- **Pretty assertions** for detailed test failure output
-
-#### Code Quality
-- **Clippy compliance** with strict warning denial
-- **Consistent formatting** with rustfmt
-- **Comprehensive error handling** using anyhow
-- **No unwrap/panic** usage in production code
-
-## Media URL Expansion
-
-The tool properly expands Twitter's shortened URLs (`t.co` links) to actual media URLs:
-
-- **Before**: `pic.x.com/AbC123` → Twitter page link
-- **After**: `https://pbs.twimg.com/media/actual_image.jpg` → Direct media URL
-
-This ensures Nostr events contain directly accessible media links.
-
-## Error Handling & Reliability
-
-- **Rate limit handling**: Automatic backoff and retry logic
-- **Network resilience**: Timeout handling and connection recovery
-- **Data validation**: Comprehensive input validation and error messages
-- **Graceful degradation**: Continue processing when individual items fail
-- **Detailed logging**: Comprehensive tracing for debugging
+The container works in `/data`, so put `nostrweet.toml` there; the database is created next to it.
 
 ## Development
 
-### Setup
-
-```bash
-# Enter development environment (includes automatic Git hook setup)
-nix develop
-
-# Or manually install hooks (for non-nix users)
-git config core.hooksPath .githooks
-```
-
-### Building
-```bash
-# Development build
-cargo build
-
-# Release build
-cargo build --release
-
-# Watch and rebuild on changes
-cargo watch -x run
-```
-
-### Testing
-```bash
-# Run all tests
-cargo test
-
-# Run specific test module
-cargo test storage::
-
-# Run with output
-cargo test test_name -- --nocapture
-```
-
-### Code Quality
-
-#### Automated Checks
-Git hooks are **automatically configured** when entering the nix development environment:
-- **pre-commit**: Runs `cargo fmt --all -- --check` to ensure code is formatted
-- **pre-push**: Runs both `cargo fmt --all -- --check` and `cargo clippy --all-targets --all-features -- -D warnings`
-
-#### Manual Checks
-```bash
-# Run all quality checks
-just final-check
-
-# Individual checks
-cargo clippy --locked --offline --workspace --all-targets --all-features -- --deny warnings
-cargo fmt --all
-cargo test
-```
-
-#### Managing Hooks
-```bash
-# Bypass hooks temporarily (not recommended)
-git commit --no-verify
-git push --no-verify
-
-# Disable hooks completely
-git config --unset core.hooksPath
-```
-
-## Environment Variables
-
-| Variable | Description | Required | Default |
-|----------|-------------|----------|---------|
-| `TWITTER_BEARER_TOKEN` | Twitter API bearer token | Yes | - |
-| `NOSTRWEET_DATA_DIR` | Data directory for all storage (tweets, media, profiles) | Yes (or use `-o` flag) | - |
-| `RUST_LOG` | Logging level | No | `info` |
-
-## Contributing
-
-1. Follow the coding conventions in `CONVENTIONS.md`
-2. Add tests for new functionality
-3. Run `just final-check` before submitting
-4. Ensure all tests pass and code is properly formatted
+`./scripts/ci-local.sh` runs the format check, clippy and all tests. The tests need no network
+and no credentials. See [AGENTS.md](AGENTS.md) and [CONVENTIONS.md](CONVENTIONS.md).
 
 ## License
 
-MIT License - see LICENSE file for details.
+[MIT](LICENSE)
