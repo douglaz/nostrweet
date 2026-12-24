@@ -165,9 +165,11 @@ async fn run_sync(config: &Config, ingest: bool, publish: bool) -> Result<()> {
     let mut report = PublishReport::default();
     if let Some(outbox) = &outbox {
         if let Some(source) = &source {
+            // Polling can take minutes.
+            let now = Timestamp::now().as_second();
             sync::refresh_profiles(config, &store, source.as_ref(), outbox, now).await;
         }
-        report = publish_queue(outbox, &store, now).await?;
+        report = publish_queue(outbox, &store).await?;
     }
     let failed_posts = report.failed;
     ensure!(
@@ -221,7 +223,7 @@ async fn run_import(
     for profile in &fixture.profiles {
         outbox.sync_profile(&store, profile, now).await?;
     }
-    let failed = publish_queue(&outbox, &store, now).await?.failed;
+    let failed = publish_queue(&outbox, &store).await?.failed;
     ensure!(
         failed == 0,
         "{failed} posts could not be published; they will be retried"
@@ -238,7 +240,8 @@ async fn connect_outbox(config: &Config) -> Result<Outbox> {
     Outbox::new(config, Box::new(publisher), uploader)
 }
 
-async fn publish_queue(outbox: &Outbox, store: &Store, now: i64) -> Result<PublishReport> {
+async fn publish_queue(outbox: &Outbox, store: &Store) -> Result<PublishReport> {
+    let now = Timestamp::now().as_second();
     let (_stop_sender, stop) = watch::channel(false);
     let report = outbox.publish_pending(store, now, &stop).await?;
     let PublishReport { published, failed } = &report;

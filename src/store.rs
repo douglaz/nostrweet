@@ -303,13 +303,14 @@ impl Store {
         Ok(())
     }
 
-    /// Unpublished posts that are due, oldest first.
-    pub fn pending_posts(&self, now: i64, limit: usize) -> Result<Vec<QueuedPost>> {
+    /// Unpublished posts that are due: first the retries, those that waited longest in front so
+    /// that all get their turn, then the new posts, oldest first.
+    pub fn pending_posts(&self, now: i64) -> Result<Vec<QueuedPost>> {
         self.query(
             "SELECT post_id, handle, canonical_json, attempts FROM posts
              WHERE status IN ('pending', 'failed') AND next_retry_at <= ?1
-             ORDER BY created_at ASC, post_id ASC LIMIT ?2",
-            params![now, i64::try_from(limit).unwrap_or(i64::MAX)],
+             ORDER BY attempts = 0, next_retry_at, created_at, post_id",
+            [now],
             |row| {
                 Ok(QueuedPost {
                     post_id: row.get(0)?,
@@ -462,7 +463,7 @@ mod tests {
     }
 
     fn pending_ids(store: &Store, now: i64) -> Result<Vec<String>> {
-        let posts = store.pending_posts(now, 10)?;
+        let posts = store.pending_posts(now)?;
         Ok(posts.into_iter().map(|post| post.post_id).collect())
     }
 
@@ -557,7 +558,7 @@ mod tests {
                 last_relay_list_hash: None,
             };
             assert_eq!(store.account("nasa")?, expected);
-            let queued = store.pending_posts(50, 10)?;
+            let queued = store.pending_posts(50)?;
             assert_eq!((queued.len(), queued[0].attempts), (1, 2));
             assert_eq!(queued[0].canonical_json, r#"{"id":"1"}"#);
             let status = &store.status_summary()?[0];

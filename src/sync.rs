@@ -14,17 +14,22 @@ use nostr_sdk::prelude::Keys;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 /// Most posts requested at once when catching up with a timeline.
 const MAX_CATCH_UP: usize = 1000;
 const PROFILE_MAX_AGE_SECS: i64 = 24 * 3600;
 const PROFILE_RETRY_SECS: i64 = 3600;
-const PUBLISH_BATCH: usize = 100;
 /// Stop a publish run after this many first attempts fail in a row: the relays are probably
 /// down, and the remaining posts keep their place in the queue. Retries do not count, so a few
 /// posts that can never be published do not block the ones behind them.
 const MAX_FAILED_FIRST_ATTEMPTS: usize = 3;
+/// Leave the other retries for a later run after this many failed, but still try new posts.
+const MAX_FAILED_RETRIES: usize = 10;
+/// Stop a publish run after this many failures of any kind: each can take many seconds, and the
+/// daemon has to get back to polling.
+const MAX_FAILURES: usize = 20;
 const DAEMON_TICK: Duration = Duration::from_secs(15);
 
 /// Everything needed to turn a queued post into a published note.
@@ -40,6 +45,26 @@ pub struct Outbox {
 pub struct PublishReport {
     pub published: usize,
     pub failed: usize,
+}
+
+/// Time since a given start. Failures are recorded with the time they happened: a slow one would
+/// otherwise use up its own backoff.
+struct Clock {
+    start: i64,
+    started: Instant,
+}
+
+impl Clock {
+    fn start(now: i64) -> Self {
+        Self {
+            start: now,
+            started: Instant::now(),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        self.start + i64::try_from(self.started.elapsed().as_secs()).unwrap_or(0)
+    }
 }
 
 impl Outbox {
@@ -58,48 +83,53 @@ impl Outbox {
         })
     }
 
-    /// Publish every due post, oldest first, until the queue is empty, `stop` turns true or
-    /// publishing keeps failing.
+    /// Publish every due post until none is left, `stop` turns true or publishing keeps failing.
     pub async fn publish_pending(
         &self,
         store: &Store,
         now: i64,
         stop: &watch::Receiver<bool>,
     ) -> Result<PublishReport> {
+        let clock = Clock::start(now);
         let mut report = PublishReport::default();
         let mut failed_first_attempts = 0;
-        loop {
-            // Handled posts are published or due later than `now`, so batches never repeat.
-            let batch = store.pending_posts(now, PUBLISH_BATCH)?;
-            if batch.is_empty() {
-                return Ok(report);
+        let mut failed_retries = 0;
+        for queued in store.pending_posts(now)? {
+            if *stop.borrow() {
+                break;
             }
-            for queued in batch {
-                if *stop.borrow() {
-                    return Ok(report);
+            let is_retry = queued.attempts > 0;
+            if is_retry && failed_retries >= MAX_FAILED_RETRIES {
+                continue;
+            }
+            let post_id = &queued.post_id;
+            match self.publish_post(store, &queued, now).await {
+                Ok(event_id) => {
+                    store.mark_published(post_id, &event_id, clock.now())?;
+                    info!("Published post {post_id} as {event_id}");
+                    report.published += 1;
+                    failed_first_attempts = 0;
                 }
-                let post_id = &queued.post_id;
-                match self.publish_post(store, &queued, now).await {
-                    Ok(event_id) => {
-                        store.mark_published(post_id, &event_id, now)?;
-                        info!("Published post {post_id} as {event_id}");
-                        report.published += 1;
-                        failed_first_attempts = 0;
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    warn!("Failed to publish post {post_id}, will retry: {error}");
+                    store.mark_failed(post_id, &error, clock.now())?;
+                    report.failed += 1;
+                    if is_retry {
+                        failed_retries += 1;
+                    } else {
+                        failed_first_attempts += 1;
                     }
-                    Err(error) => {
-                        let error = format!("{error:#}");
-                        warn!("Failed to publish post {post_id}, will retry: {error}");
-                        store.mark_failed(post_id, &error, now)?;
-                        report.failed += 1;
-                        failed_first_attempts += usize::from(queued.attempts == 0);
-                        if failed_first_attempts >= MAX_FAILED_FIRST_ATTEMPTS {
-                            warn!("Publishing keeps failing; leaving the rest queued");
-                            return Ok(report);
-                        }
+                    if failed_first_attempts >= MAX_FAILED_FIRST_ATTEMPTS
+                        || report.failed >= MAX_FAILURES
+                    {
+                        warn!("Publishing keeps failing; leaving the rest queued");
+                        break;
                     }
                 }
             }
         }
+        Ok(report)
     }
 
     async fn publish_post(&self, store: &Store, queued: &QueuedPost, now: i64) -> Result<String> {
@@ -225,6 +255,7 @@ pub async fn ingest_account(
     handle: &str,
     now: i64,
 ) -> Result<usize> {
+    let clock = Clock::start(now);
     match fetch_new_posts(config, store, source, handle).await {
         Ok(posts) => {
             let next_poll_at = now + i64::from(config.poll_interval_secs);
@@ -234,7 +265,7 @@ pub async fn ingest_account(
             Ok(inserted)
         }
         Err(error) => {
-            store.record_poll_failure(handle, now)?;
+            store.record_poll_failure(handle, clock.now())?;
             Err(error.context(format!("Failed to fetch the timeline of @{handle}")))
         }
     }
@@ -295,9 +326,10 @@ pub async fn ingest_all(
     source: &dyn PostSource,
     now: i64,
 ) -> Result<usize> {
+    let clock = Clock::start(now);
     let mut failed = 0;
     for handle in &config.accounts {
-        if let Err(error) = ingest_account(config, store, source, handle, now).await {
+        if let Err(error) = ingest_account(config, store, source, handle, clock.now()).await {
             error!("{error:#}");
             failed += 1;
         }
@@ -328,7 +360,7 @@ pub fn preview_pending(config: &Config, store: &Store, now: i64) -> Result<Vec<N
         Err(_) => KnownAccounts::new(),
     };
     store
-        .pending_posts(now, usize::MAX)?
+        .pending_posts(now)?
         .iter()
         .map(|queued| {
             let post: CanonicalPost = serde_json::from_str(&queued.canonical_json)

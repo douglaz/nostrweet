@@ -10,6 +10,7 @@ use nostrweet::nostr::NostrPublisher;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -144,10 +145,15 @@ pub struct Accepted {
     pub relay_lists: Vec<(PublicKey, Vec<String>)>,
 }
 
+/// Text of the notes a [`MockPublisher`] always rejects.
+pub const UNWANTED: &str = "unwanted";
+
 /// In-memory relay that can be switched off.
 #[derive(Clone, Default)]
 pub struct MockPublisher {
     offline: Arc<AtomicBool>,
+    /// How long an attempt takes to fail while offline.
+    pub timeout: Duration,
     accepted: Arc<Mutex<Accepted>>,
 }
 
@@ -160,8 +166,9 @@ impl MockPublisher {
         lock(&self.accepted).clone()
     }
 
-    fn check_online(&self) -> Result<()> {
+    async fn check_online(&self) -> Result<()> {
         if self.offline.load(Ordering::SeqCst) {
+            tokio::time::sleep(self.timeout).await;
             bail!("relay outage");
         }
         Ok(())
@@ -171,7 +178,10 @@ impl MockPublisher {
 #[async_trait]
 impl NostrPublisher for MockPublisher {
     async fn publish_note(&self, keys: &Keys, note: &Note) -> Result<EventId> {
-        self.check_online()?;
+        self.check_online().await?;
+        if note.content.starts_with(UNWANTED) {
+            bail!("rejected");
+        }
         let event = EventBuilder::new(Kind::TextNote, &note.content)
             .tags(note.tags.clone())
             .custom_created_at(Timestamp::from(u64::try_from(note.created_at)?))
@@ -187,7 +197,7 @@ impl NostrPublisher for MockPublisher {
         author: &PublicKey,
         url: &str,
     ) -> Result<Option<EventId>> {
-        self.check_online()?;
+        self.check_online().await?;
         Ok(self
             .accepted()
             .notes
@@ -199,7 +209,7 @@ impl NostrPublisher for MockPublisher {
     }
 
     async fn publish_profile(&self, keys: &Keys, metadata: &str) -> Result<()> {
-        self.check_online()?;
+        self.check_online().await?;
         lock(&self.accepted)
             .profiles
             .push((keys.public_key(), metadata.to_owned()));
@@ -207,7 +217,7 @@ impl NostrPublisher for MockPublisher {
     }
 
     async fn publish_relay_list(&self, keys: &Keys, relays: &[String]) -> Result<()> {
-        self.check_online()?;
+        self.check_online().await?;
         lock(&self.accepted)
             .relay_lists
             .push((keys.public_key(), relays.to_vec()));

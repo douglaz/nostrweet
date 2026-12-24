@@ -5,7 +5,7 @@ mod common;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use common::{HttpMock, MNEMONIC, MockPublisher, Request, Response, post};
+use common::{HttpMock, MNEMONIC, MockPublisher, Request, Response, UNWANTED, post};
 use futures_util::{SinkExt, StreamExt};
 use nostr_sdk::prelude::{Event, EventBuilder, FinalizeEvent, Kind, MockRelay};
 use nostrweet::config::Config;
@@ -15,7 +15,9 @@ use nostrweet::model::{CanonicalPost, MediaItem, PostReference, ReferencedPost, 
 use nostrweet::nostr::{NostrPublisher, NostrSdkPublisher};
 use nostrweet::source::{PostSource, Timeline};
 use nostrweet::store::Store;
-use nostrweet::sync::{Outbox, PublishReport, ingest_account, refresh_profiles, run_daemon};
+use nostrweet::sync::{
+    Outbox, PublishReport, ingest_account, ingest_all, refresh_profiles, run_daemon,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
@@ -235,6 +237,88 @@ async fn an_outage_leaves_most_of_the_queue_untouched() -> Result<()> {
     relay.set_offline(false);
     assert_eq!(publish(&outbox, &store, NOW + 3600).await?, report(9, 0));
     Ok(())
+}
+
+#[tokio::test]
+async fn a_run_gives_up_after_enough_failed_retries_but_starves_nobody() -> Result<()> {
+    let config = config("")?;
+    let relay = MockPublisher::default();
+    let outbox = outbox(&config, &relay)?;
+    let store = Store::open_in_memory()?;
+    for id in 100..130 {
+        store.upsert_post(&post(&id.to_string(), "nasa", id, "Hello"), NOW)?;
+        store.mark_failed(&id.to_string(), "relay outage", NOW)?;
+    }
+    store.upsert_post(&post("200", "nasa", 200, "Hello"), NOW)?;
+    relay.set_offline(true);
+    // Ten retries and the new post.
+    let mut now = NOW + 3600;
+    assert_eq!(publish(&outbox, &store, now).await?, report(0, 11));
+    // The others get their turn, although the first ten are due again.
+    let tried = |store: &Store, now| -> Result<usize> {
+        let queue = store.pending_posts(now)?;
+        Ok(queue.iter().filter(|post| post.attempts > 1).count())
+    };
+    for expected in [10, 20] {
+        now += 3600;
+        assert_eq!(tried(&store, now)?, expected);
+        publish(&outbox, &store, now).await?;
+    }
+    assert!(tried(&store, now + 3600)? >= 30);
+    relay.set_offline(false);
+    assert_eq!(publish(&outbox, &store, now + 3600).await?, report(31, 0));
+    Ok(())
+}
+
+#[tokio::test]
+async fn failures_between_successes_are_limited_as_well() -> Result<()> {
+    let config = config("")?;
+    let relay = MockPublisher::default();
+    let outbox = outbox(&config, &relay)?;
+    let store = Store::open_in_memory()?;
+    // Every third post works, so there are never three failures in a row.
+    for id in 0..99 {
+        let text = if id % 3 == 0 { "Hello" } else { UNWANTED };
+        store.upsert_post(&post(&id.to_string(), "nasa", id, text), NOW)?;
+    }
+    assert_eq!(publish(&outbox, &store, NOW).await?, report(10, 20));
+    Ok(())
+}
+
+/// A failure that takes longer than the first backoff must still be followed by all of it.
+#[tokio::test(start_paused = true)]
+async fn backoff_starts_when_an_attempt_fails() -> Result<()> {
+    let config = config("")?;
+    let mut relay = MockPublisher::default();
+    relay.timeout = Duration::from_secs(90);
+    relay.set_offline(true);
+    let outbox = outbox(&config, &relay)?;
+    let store = Store::open_in_memory()?;
+    store.upsert_post(&post("1", "nasa", 100, "Hello"), NOW)?;
+    assert_eq!(publish(&outbox, &store, NOW).await?, report(0, 1));
+    assert!(store.pending_posts(NOW + 149)?.is_empty());
+    assert_eq!(store.pending_posts(NOW + 150)?.len(), 1);
+
+    let config = Config::parse("accounts = ['nasa', 'esa']", |_| None)?;
+    let failed = ingest_all(&config, &store, &SlowOutage, NOW).await?;
+    assert_eq!(failed, 2);
+    assert_eq!(store.account("nasa")?.next_poll_at, NOW + 150);
+    assert_eq!(store.account("esa")?.next_poll_at, NOW + 240);
+    Ok(())
+}
+
+struct SlowOutage;
+
+#[async_trait]
+impl PostSource for SlowOutage {
+    fn name(&self) -> &str {
+        "slow outage"
+    }
+
+    async fn fetch_timeline(&self, _query: &TimelineQuery) -> Result<Timeline> {
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        anyhow::bail!("timed out")
+    }
 }
 
 #[tokio::test]
