@@ -78,6 +78,14 @@ jobs:
         run: |
           nix develop -c cargo build --release --target ${{ matrix.target.rust-target }}
 
+      # The Nix shell links against its own glibc, which other systems do not have.
+      - name: Use the system's glibc (gnu only)
+        if: matrix.target.rust-target == 'x86_64-unknown-linux-gnu'
+        run: nix develop -c patchelf --set-interpreter /lib64/ld-linux-x86-64.so.2 --remove-rpath target/${{ matrix.target.rust-target }}/release/${{ matrix.target.binary-name }}
+
+      - name: Test that the binary runs outside the Nix shell
+        run: ./target/${{ matrix.target.rust-target }}/release/${{ matrix.target.binary-name }} --version
+
       - name: Prepare artifacts
         run: |
           mkdir -p dist
