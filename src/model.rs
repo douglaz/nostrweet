@@ -4,6 +4,7 @@ use anyhow::{Context, Result, ensure};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CanonicalPost {
@@ -106,6 +107,43 @@ pub fn post_url(handle: Option<&str>, id: &str) -> String {
     format!("https://x.com/{handle}/status/{id}")
 }
 
+/// The id in the URL of a post on X, or the id itself.
+pub fn parse_post_id(value: &str) -> Result<String> {
+    let value = value.trim();
+    let id = if is_numeric_id(value) {
+        Some(value.to_owned())
+    } else {
+        status_url_id(value)
+    };
+    id.with_context(|| format!("Not a post id or the URL of a post on X: {value:?}"))
+}
+
+fn status_url_id(value: &str) -> Option<String> {
+    let url = match value.split_once("://") {
+        Some(_) => Url::parse(value),
+        None => Url::parse(&format!("https://{value}")),
+    }
+    .ok()?;
+    let host = url.host_str()?;
+    let host = ["www.", "mobile."]
+        .iter()
+        .find_map(|prefix| host.strip_prefix(prefix))
+        .unwrap_or(host);
+    if !matches!(host, "x.com" | "twitter.com") {
+        return None;
+    }
+    let segments = url.path_segments()?;
+    segments
+        .clone()
+        .zip(segments.skip(1))
+        .find(|(name, id)| *name == "status" && is_numeric_id(id))
+        .map(|(_, id)| id.to_owned())
+}
+
+pub fn is_numeric_id(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_digit())
+}
+
 /// Parse an RFC 3339 timestamp or the legacy `Fri Jan 26 15:44:36 +0000 2024` format.
 pub fn parse_x_timestamp(value: &str) -> Result<i64> {
     let value = value.trim();
@@ -150,6 +188,34 @@ mod tests {
             assert_eq!(parse_x_timestamp(value)?, expected, "{value}");
         }
         assert!(parse_x_timestamp("yesterday").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn finds_the_post_id() -> Result<()> {
+        for value in [
+            " 123 ",
+            "https://x.com/alice/status/123",
+            "https://twitter.com/alice/status/123?s=20&t=abc",
+            "http://www.x.com/i/web/status/123/",
+            "mobile.twitter.com/alice/status/123/photo/1",
+            "https://x.com/status/status/123",
+        ] {
+            assert_eq!(parse_post_id(value)?, "123", "{value}");
+        }
+        for value in [
+            "",
+            "alice",
+            "12a",
+            "-1",
+            "https://x.com/alice",
+            "https://x.com/alice/status/",
+            "https://x.com/alice/status/12a",
+            "https://notx.com/alice/status/123",
+            "https://example.com/?u=https://x.com/alice/status/123",
+        ] {
+            assert!(parse_post_id(value).is_err(), "{value:?}");
+        }
         Ok(())
     }
 

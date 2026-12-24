@@ -5,7 +5,7 @@
 
 use crate::model::{
     AuthorProfile, CanonicalPost, ExpandedLink, MediaItem, PostReference, ReferencedPost,
-    normalize_handle, parse_x_timestamp, post_url,
+    is_numeric_id, normalize_handle, parse_x_timestamp, post_url,
 };
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -221,10 +221,6 @@ pub fn author_id(item: &Value) -> Option<String> {
         ],
     )
     .filter(|id| is_numeric_id(id))
-}
-
-fn is_numeric_id(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
 }
 
 /// `(handle, id)` from `https://x.com/<handle>/status/<id>`.
