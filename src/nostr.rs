@@ -39,7 +39,9 @@ impl NostrSdkPublisher {
     /// Connect to the relays. Unreachable ones keep reconnecting in the background.
     pub async fn connect(relays: &[String]) -> Result<Self> {
         ensure!(!relays.is_empty(), "No relays configured");
-        let client = Client::new();
+        // Without verification, a relay that ignores tag filters could pass off any note as the
+        // one `find_note_by_source_url` looks for, and the post would never be published.
+        let client = Client::builder().verify_subscriptions(true).build();
         for relay in relays {
             client
                 .add_relay(relay.as_str())

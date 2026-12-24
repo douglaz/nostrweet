@@ -29,9 +29,11 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2.5"
 
 [dev-dependencies]
+futures-util = "0.3"
 nostr-sdk = { version = "0.45", features = ["local-relay"] }
 tempfile = "3.23"
 tokio = { version = "1.48", features = ["io-util", "net"] }
+tokio-tungstenite = "0.28"
 
 [profile.release]
 lto = "thin"

@@ -6,7 +6,8 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use common::{HttpMock, MNEMONIC, MockPublisher, Request, Response, post};
-use nostr_sdk::prelude::{Event, Kind, MockRelay};
+use futures_util::{SinkExt, StreamExt};
+use nostr_sdk::prelude::{Event, EventBuilder, FinalizeEvent, Kind, MockRelay};
 use nostrweet::config::Config;
 use nostrweet::keys::Mnemonic;
 use nostrweet::media::MediaUploader;
@@ -19,7 +20,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::Mutex;
 use std::time::Duration;
+use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio_tungstenite::accept_async;
 
 const NOW: i64 = 1_768_100_000;
 const IMAGE: &[u8] = b"not really a jpeg";
@@ -364,5 +367,42 @@ async fn sdk_publisher_round_trip() -> Result<()> {
 
     relay.shutdown();
     assert!(publisher.publish_note(&keys, &note).await.is_err());
+    Ok(())
+}
+
+/// Some relays ignore tag filters. Taking their answer at face value would mark a post as
+/// published that no relay ever got.
+#[tokio::test]
+async fn an_unrelated_note_from_a_sloppy_relay_is_not_a_match() -> Result<()> {
+    let keys = Mnemonic::parse(MNEMONIC)?.derive_keys("nasa")?;
+    let mirrored = post("1", "nasa", 100, "Hello");
+    let note = nostrweet::format::format_note(&mirrored, &[], &Default::default());
+    let event = EventBuilder::new(Kind::TextNote, note.content)
+        .tags(note.tags)
+        .finalize(&keys)?;
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("ws://{address}", address = listener.local_addr()?);
+    // Answers every query with the same note.
+    tokio::spawn(async move {
+        let (stream, _) = listener.accept().await?;
+        let mut socket = accept_async(stream).await?;
+        while let Some(message) = socket.next().await {
+            let request: Value = serde_json::from_slice(&message?.into_data()).unwrap_or_default();
+            if request[0] == "REQ" {
+                let found = json!(["EVENT", request[1], event]).to_string();
+                socket.send(found.into()).await?;
+                let end = json!(["EOSE", request[1]]).to_string();
+                socket.send(end.into()).await?;
+            }
+        }
+        anyhow::Ok(())
+    });
+
+    let publisher = NostrSdkPublisher::connect(&[url]).await?;
+    let author = keys.public_key();
+    let found = publisher.find_note_by_source_url(&author, &mirrored.url);
+    assert!(found.await?.is_some());
+    let other = publisher.find_note_by_source_url(&author, "https://x.com/nasa/status/2");
+    assert_eq!(other.await?, None);
     Ok(())
 }
