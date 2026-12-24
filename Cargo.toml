@@ -1,36 +1,37 @@
-[workspace]
-members = [
-    "crates/nostrweet-core",
-    "crates/nostrweet-storage",
-    "crates/nostrweet-twitter",
-    "crates/nostrweet-nostr",
-    "crates/nostrweet-blossom",
-    "crates/nostrweet-cli",
-    "crates/nostrweet-integration-tests",
-]
-resolver = "2"
-
-[workspace.package]
-version = "0.1.0"
+[package]
+name = "nostrweet"
+version = "0.2.0"
 edition = "2024"
-authors = ["nostrweet contributors"]
+description = "Mirror X (Twitter) posts, media and profiles to Nostr relays"
+license = "MIT"
+repository = "https://github.com/douglaz/nostrweet"
 
-[workspace.dependencies]
+[dependencies]
 anyhow = "1.0"
-tokio = { version = "1.34", features = ["full"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+async-trait = "0.1"
+base64 = "0.22"
+bip39 = "2.2"
+chrono = "0.4"
+clap = { version = "4.5", features = ["derive"] }
+hex = "0.4"
+html-escape = "0.2"
+nostr-sdk = "0.45"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-clap = { version = "4.4", features = ["derive", "env"] }
-tempfile = "3.8"
-nostr-sdk = { git = "https://github.com/rust-nostr/nostr", branch = "master", default-features = false, features = ["all-nips"] }
-hex = "0.4"
-regex = "1.10"
-url = "2.5"
-html-escape = "0.2"
-time = { version = "0.3", features = ["formatting", "parsing"] }
-bip39 = "2.0"
 sha2 = "0.10"
-backoff = { version = "0.4", features = ["futures", "tokio"] }
-dotenvy = "0.15"
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1.2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2.5"
+
+[dev-dependencies]
+nostr-sdk = { version = "0.45", features = ["local-relay"] }
+tempfile = "3.23"
+tokio = { version = "1.48", features = ["io-util", "net"] }
+
+[profile.release]
+lto = "thin"
+strip = true
