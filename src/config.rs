@@ -2,9 +2,10 @@
 
 use crate::keys::Mnemonic;
 use crate::model::normalize_handle;
-use crate::source::PostSource;
 use crate::source::apify::{self, ApifyPreset, ApifySource};
 use crate::source::fixture::FixtureSource;
+use crate::source::fxtwitter::{self, FxTwitterClient};
+use crate::source::{FallbackSource, PostSource};
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -31,6 +32,8 @@ pub struct Config {
     #[serde(default)]
     pub source: SourceConfig,
     #[serde(default)]
+    pub fxtwitter: FxTwitterConfig,
+    #[serde(default)]
     pub media: MediaConfig,
     /// Overridden by `NOSTRWEET_MNEMONIC`.
     mnemonic: Option<String>,
@@ -50,6 +53,13 @@ pub enum SourceConfig {
         path: PathBuf,
         preset: Option<ApifyPreset>,
     },
+    #[serde(rename = "fxtwitter")]
+    FxTwitter {},
+    /// Uses the second source when the first one fails.
+    Fallback {
+        primary: Box<SourceConfig>,
+        fallback: Box<SourceConfig>,
+    },
 }
 
 impl Default for SourceConfig {
@@ -57,6 +67,24 @@ impl Default for SourceConfig {
         Self::Apify {
             preset: ApifyPreset::DanekTimeline,
             base_url: default_apify_url(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FxTwitterConfig {
+    /// Fetch the profiles that the source cannot provide. The `fxtwitter` source and
+    /// `nostrweet fetch` work regardless.
+    pub enabled: bool,
+    pub base_url: String,
+}
+
+impl Default for FxTwitterConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            base_url: fxtwitter::DEFAULT_BASE_URL.to_owned(),
         }
     }
 }
@@ -145,6 +173,7 @@ impl Config {
         for server in &self.media.blossom_servers {
             ensure_url(server, &["https", "http"])?;
         }
+        ensure_url(&self.fxtwitter.base_url, &["https", "http"])?;
         ensure!(
             !self.media.require_blossom || !self.media.blossom_servers.is_empty(),
             "media.require_blossom needs at least one entry in media.blossom_servers"
@@ -165,7 +194,11 @@ impl Config {
     }
 
     pub fn build_source(&self) -> Result<Box<dyn PostSource>> {
-        Ok(match &self.source {
+        self.build(&self.source)
+    }
+
+    fn build(&self, source: &SourceConfig) -> Result<Box<dyn PostSource>> {
+        Ok(match source {
             SourceConfig::Apify { preset, base_url } => {
                 let token = self
                     .apify_token
@@ -174,7 +207,16 @@ impl Config {
                 Box::new(ApifySource::new(*preset, base_url, token)?)
             }
             SourceConfig::Fixture { path, preset } => Box::new(FixtureSource::load(path, *preset)?),
+            SourceConfig::FxTwitter {} => Box::new(self.fxtwitter_client()?),
+            SourceConfig::Fallback { primary, fallback } => Box::new(FallbackSource::new(
+                self.build(primary)?,
+                self.build(fallback)?,
+            )),
         })
+    }
+
+    pub fn fxtwitter_client(&self) -> Result<FxTwitterClient> {
+        FxTwitterClient::new(&self.fxtwitter.base_url)
     }
 
     pub fn mnemonic(&self) -> Result<Mnemonic> {
@@ -239,6 +281,11 @@ mod tests {
             ("acounts = []", "unknown field"),
             ("relays = ['https://relay.example']", "must start with"),
             ("[media]\nrequire_blossom = true", "blossom_servers"),
+            (
+                "[source]\ntype = 'fxtwitter'\nenabled = true",
+                "unknown field",
+            ),
+            ("[fxtwitter]\nbase_url = 'x.example'", "Invalid URL"),
             ("accounts = []\nmnemonic = 'secret phrase", "line 2"),
         ] {
             let error = Config::parse(toml, |_| None).err();

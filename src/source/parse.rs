@@ -22,18 +22,25 @@ const HANDLE: &[&str] = &[
     "/screen_name",
 ];
 
+pub fn posts(source: &str, items: &[Value], handle: Option<&str>) -> Result<Vec<CanonicalPost>> {
+    // Some actors return a marker item instead of an empty dataset.
+    let is_marker = |item: &&Value| item["noResults"] == true;
+    let items = items.iter().filter(|item| !is_marker(item));
+    usable(source, items, |item| post(source, item, handle))
+}
+
 /// Parse every item, dropping bad ones with a warning. Fails only if nothing was usable,
 /// which means the format changed.
-pub fn posts(source: &str, items: &[Value], handle: Option<&str>) -> Result<Vec<CanonicalPost>> {
-    let mut posts = Vec::with_capacity(items.len());
+pub fn usable<'a, T>(
+    source: &str,
+    items: impl IntoIterator<Item = &'a Value>,
+    parse: impl Fn(&Value) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut usable = Vec::new();
     let mut first_error = None;
     for item in items {
-        // Some actors return a marker item instead of an empty dataset.
-        if item.get("noResults").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        match post(source, item, handle) {
-            Ok(post) => posts.push(post),
+        match parse(item) {
+            Ok(parsed) => usable.push(parsed),
             Err(error) => {
                 warn!("Skipping an unparseable item from {source}: {error:#}");
                 first_error.get_or_insert(error);
@@ -41,10 +48,10 @@ pub fn posts(source: &str, items: &[Value], handle: Option<&str>) -> Result<Vec<
         }
     }
     match first_error {
-        Some(error) if posts.is_empty() => {
+        Some(error) if usable.is_empty() => {
             Err(error.context(format!("No item from {source} could be parsed")))
         }
-        _ => Ok(posts),
+        _ => Ok(usable),
     }
 }
 
@@ -160,7 +167,7 @@ pub fn profile(item: &Value) -> Option<AuthorProfile> {
 }
 
 /// First non-empty string (or number) under any of the JSON pointers.
-fn string(value: &Value, pointers: &[&str]) -> Option<String> {
+pub fn string(value: &Value, pointers: &[&str]) -> Option<String> {
     pointers
         .iter()
         .find_map(|pointer| match value.pointer(pointer)? {
@@ -178,7 +185,7 @@ fn object<'a>(value: &'a Value, pointers: &[&str]) -> Option<&'a Value> {
 }
 
 /// Elements of every array found under the pointers.
-fn elements<'a>(value: &'a Value, pointers: &'a [&str]) -> impl Iterator<Item = &'a Value> {
+pub fn elements<'a>(value: &'a Value, pointers: &'a [&str]) -> impl Iterator<Item = &'a Value> {
     pointers
         .iter()
         .filter_map(|pointer| value.pointer(pointer)?.as_array())
@@ -191,7 +198,7 @@ fn text(item: &Value) -> String {
 
 /// The id field, or the one in the post's URL. String fields come first because numeric ids
 /// can have been rounded by JavaScript.
-fn post_id(item: &Value) -> Option<String> {
+pub fn post_id(item: &Value) -> Option<String> {
     string(item, &["/id_str", "/tweet_id", "/tweetId", "/id"])
         .or_else(|| Some(status_url_parts(item)?.1))
         .filter(|id| is_numeric_id(id))
@@ -203,7 +210,7 @@ fn author_handle(item: &Value) -> Option<String> {
         .and_then(|handle| normalize_handle(&handle).ok())
 }
 
-fn author_id(item: &Value) -> Option<String> {
+pub fn author_id(item: &Value) -> Option<String> {
     string(
         item,
         &[

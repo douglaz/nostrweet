@@ -7,6 +7,7 @@ use crate::media::MediaUploader;
 use crate::model::{AuthorProfile, CanonicalPost, MediaItem, TimelineQuery};
 use crate::nostr::NostrPublisher;
 use crate::source::PostSource;
+use crate::source::fxtwitter::FxTwitterClient;
 use crate::store::{QueuedPost, Store};
 use anyhow::{Context, Result};
 use jiff::Timestamp;
@@ -36,6 +37,8 @@ const DAEMON_TICK: Duration = Duration::from_secs(15);
 pub struct Outbox {
     publisher: Box<dyn NostrPublisher>,
     media: MediaUploader,
+    /// Where to look for profiles that the source does not have.
+    profiles: Option<FxTwitterClient>,
     mnemonic: Mnemonic,
     known: KnownAccounts,
     relays: Vec<String>,
@@ -74,9 +77,11 @@ impl Outbox {
         media: MediaUploader,
     ) -> Result<Self> {
         let mnemonic = config.mnemonic()?;
+        let profiles = config.fxtwitter.enabled.then(|| config.fxtwitter_client());
         Ok(Self {
             publisher,
             media,
+            profiles: profiles.transpose()?,
             known: known_accounts(config, &mnemonic)?,
             mnemonic,
             relays: config.relays.clone(),
@@ -212,7 +217,8 @@ impl Outbox {
     }
 
     /// Fetch and publish the profile once a day, or after an hour if that failed: each fetch can
-    /// cost money, so a failure must not repeat it on every poll.
+    /// cost money, so a failure must not repeat it on every poll. FxTwitter fills in for a source
+    /// without profiles.
     async fn refresh_profile(
         &self,
         store: &Store,
@@ -229,17 +235,24 @@ impl Outbox {
             return Ok(());
         }
         let result = async {
-            let profile = match source.fetch_profile(handle).await? {
-                Some(profile) => profile,
-                // Without profile data, publish the mirror disclaimer once, and never over a
-                // fuller profile from an earlier source.
-                None if account.last_profile_hash.is_some() => return Ok(()),
-                None => AuthorProfile {
+            let author_id = account.author_id.as_deref();
+            let mut found = source.fetch_profile(handle, author_id).await;
+            if let (Ok(None), Some(client), Some(_)) = (&found, &self.profiles, author_id) {
+                found = client.fetch_profile(handle, author_id).await;
+            }
+            if let Ok(Some(profile)) = &found {
+                return self.sync_profile(store, profile, now).await;
+            }
+            // Without profile data, publish the mirror disclaimer once, and never over a fuller
+            // profile from an earlier source.
+            if account.last_profile_hash.is_none() {
+                let minimal = AuthorProfile {
                     handle: handle.to_owned(),
                     ..Default::default()
-                },
-            };
-            self.sync_profile(store, &profile, now).await
+                };
+                self.sync_profile(store, &minimal, now).await?;
+            }
+            found.map(|_| ())
         }
         .await;
         if result.is_err() {

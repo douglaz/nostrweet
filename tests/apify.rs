@@ -231,7 +231,10 @@ async fn fetches_profiles() -> Result<()> {
     })
     .await?;
     let source = ApifySource::new(ApifyPreset::AutomationLab, &server.url, "token")?;
-    let profile = source.fetch_profile("nasa").await?.context("no profile")?;
+    let profile = source
+        .fetch_profile("nasa", None)
+        .await?
+        .context("no profile")?;
     assert_eq!(profile.handle, "nasa");
     assert_eq!(profile.bio.as_deref(), Some("Exploring"));
     assert_eq!(

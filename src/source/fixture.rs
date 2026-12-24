@@ -80,7 +80,11 @@ impl PostSource for FixtureSource {
         Ok(Timeline { posts, truncated })
     }
 
-    async fn fetch_profile(&self, handle: &str) -> Result<Option<AuthorProfile>> {
+    async fn fetch_profile(
+        &self,
+        handle: &str,
+        _author_id: Option<&str>,
+    ) -> Result<Option<AuthorProfile>> {
         Ok(self
             .profiles
             .iter()

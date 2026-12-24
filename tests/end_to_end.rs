@@ -30,7 +30,10 @@ const NOW: i64 = 1_768_100_000;
 const IMAGE: &[u8] = b"not really a jpeg";
 
 fn config(extra: &str) -> Result<Config> {
-    let toml = format!("accounts = ['nasa']\nrelays = ['wss://relay.example']\n{extra}");
+    let toml = format!(
+        "accounts = ['nasa']\nrelays = ['wss://relay.example']\n{extra}\n\
+         [fxtwitter]\nenabled = false"
+    );
     Config::parse(&toml, |name| match name {
         "NOSTRWEET_MNEMONIC" => Some(MNEMONIC.to_owned()),
         "APIFY_TOKEN" => Some("token".to_owned()),
@@ -320,7 +323,10 @@ async fn a_new_relay_list_is_published_without_a_profile() -> Result<()> {
         vec!["wss://relay.example", "wss://new.example"],
     ];
     for (minutes, relays) in [(0, &lists[0]), (1, &lists[1]), (2, &lists[1])] {
-        let toml = format!("accounts = ['nasa']\nrelays = {relays:?}\nmnemonic = '{MNEMONIC}'");
+        let toml = format!(
+            "accounts = ['nasa']\nrelays = {relays:?}\nmnemonic = '{MNEMONIC}'\n\
+                            [fxtwitter]\nenabled = false"
+        );
         let config = Config::parse(&toml, |_| None)?;
         let outbox = outbox(&config, &relay)?;
         // The source has no profile, and the minimal one is not due again for a day.
