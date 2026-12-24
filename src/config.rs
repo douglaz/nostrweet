@@ -121,7 +121,12 @@ impl Config {
                 .map_or(1, |before| before.matches('\n').count() + 1);
             anyhow!("line {line}: {message}", message = error.message())
         })?;
-        let env = |name| env(name).filter(|value| !value.trim().is_empty());
+        // Mounted secret files often end with a newline.
+        let env = |name| {
+            env(name)
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty())
+        };
         config.mnemonic = env("NOSTRWEET_MNEMONIC").or(config.mnemonic);
         config.apify_token = env("APIFY_TOKEN").or(config.apify_token);
         config.validate()?;
@@ -220,7 +225,7 @@ mod tests {
     fn environment_overrides_file_secrets() -> Result<()> {
         let toml = "accounts = ['@NASA', 'nasa']\nmnemonic = 'file'\napify_token = 'file'";
         let config = Config::parse(toml, |name| {
-            (name == "APIFY_TOKEN").then(|| "env".to_owned())
+            (name == "APIFY_TOKEN").then(|| " env\n".to_owned())
         })?;
         assert_eq!(config.accounts, ["nasa"]);
         assert_eq!(config.apify_token.as_deref(), Some("env"));
