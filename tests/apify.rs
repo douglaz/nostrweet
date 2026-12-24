@@ -119,7 +119,13 @@ fn danek_payload() -> Result<()> {
 
 #[test]
 fn an_unusable_page_is_an_error_but_an_empty_one_is_not() -> Result<()> {
-    assert!(parse(ApifyPreset::DanekTimeline, r#"[{"error": "blocked"}]"#).is_err());
+    for item in [
+        json!({"error": "blocked"}),
+        json!({"url": "https://x.com/nasa/status/", "createdAt": "2026-01-10T12:00:00Z"}),
+    ] {
+        let page = json!([item]).to_string();
+        assert!(parse(ApifyPreset::DanekTimeline, &page).is_err(), "{page}");
+    }
     assert!(parse(ApifyPreset::ApidojoLite, r#"[{"noResults": true}]"#)?.is_empty());
     Ok(())
 }

@@ -181,7 +181,7 @@ fn text(item: &Value) -> String {
 fn post_id(item: &Value) -> Option<String> {
     string(item, &["/id_str", "/tweet_id", "/tweetId", "/id"])
         .or_else(|| Some(status_url_parts(item)?.1))
-        .filter(|id| id.chars().all(|c| c.is_ascii_digit()))
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
 }
 
 fn author_handle(item: &Value) -> Option<String> {
