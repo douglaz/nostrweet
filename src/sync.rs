@@ -4,12 +4,13 @@ use crate::config::Config;
 use crate::format::{KnownAccounts, Note, PublishedMedia, format_note, format_profile};
 use crate::keys::Mnemonic;
 use crate::media::MediaUploader;
-use crate::model::{AuthorProfile, CanonicalPost, TimelineQuery};
+use crate::model::{AuthorProfile, CanonicalPost, MediaItem, TimelineQuery};
 use crate::nostr::NostrPublisher;
 use crate::source::PostSource;
 use crate::store::{QueuedPost, Store};
 use anyhow::{Context, Result};
 use jiff::Timestamp;
+use nostr_sdk::prelude::Keys;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -115,13 +116,27 @@ impl Outbox {
             debug!("Post {id} is already on a relay", id = post.id);
             return Ok(event_id.to_hex());
         }
-        let mut media: Vec<PublishedMedia> = Vec::with_capacity(post.media.len());
-        for item in &post.media {
-            media.push(self.media.publish(store, &keys, item, now).await?);
-        }
-        let note = format_note(&post, &media, &self.known);
+        let media = self.publish_media(store, &keys, &post.media, now).await?;
+        let quoted_media = self
+            .publish_media(store, &keys, post.quoted_media(), now)
+            .await?;
+        let note = format_note(&post, &media, &quoted_media, &self.known);
         let event_id = self.publisher.publish_note(&keys, &note).await?;
         Ok(event_id.to_hex())
+    }
+
+    async fn publish_media(
+        &self,
+        store: &Store,
+        keys: &Keys,
+        items: &[MediaItem],
+        now: i64,
+    ) -> Result<Vec<PublishedMedia>> {
+        let mut media = Vec::with_capacity(items.len());
+        for item in items {
+            media.push(self.media.publish(store, keys, item, now).await?);
+        }
+        Ok(media)
     }
 
     /// Publish the profile and relay list if they changed or were last sent over a day ago.
@@ -317,8 +332,9 @@ pub fn preview_pending(config: &Config, store: &Store, now: i64) -> Result<Vec<N
         .map(|queued| {
             let post: CanonicalPost = serde_json::from_str(&queued.canonical_json)
                 .with_context(|| format!("Stored post {id} is unreadable", id = queued.post_id))?;
-            let media: Vec<PublishedMedia> = post.media.iter().map(Into::into).collect();
-            Ok(format_note(&post, &media, &known))
+            let original = |items: &[MediaItem]| items.iter().map(Into::into).collect::<Vec<_>>();
+            let (media, quoted_media) = (original(&post.media), original(post.quoted_media()));
+            Ok(format_note(&post, &media, &quoted_media, &known))
         })
         .collect()
 }

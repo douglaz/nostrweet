@@ -24,9 +24,19 @@
     "quotedTweet": {
       "type": "tweet",
       "id": "555",
-      "text": "Ariane &amp; friends",
+      "text": "Ariane &amp; friends https://t.co/pic0",
       "createdAt": "Sat Jan 10 10:00:00 +0000 2026",
-      "author": { "userName": "esa", "name": "ESA" }
+      "author": { "userName": "esa", "name": "ESA" },
+      "extendedEntities": {
+        "media": [
+          {
+            "type": "photo",
+            "url": "https://t.co/pic0",
+            "expanded_url": "https://twitter.com/esa/status/555/photo/1",
+            "media_url_https": "https://pbs.twimg.com/media/Q1.jpg"
+          }
+        ]
+      }
     }
   },
   {

@@ -1,6 +1,8 @@
 //! Pure rendering of canonical posts and profiles into Nostr notes and metadata.
 
-use crate::model::{AuthorProfile, CanonicalPost, PostReference, ReferencedPost, post_url};
+use crate::model::{
+    AuthorProfile, CanonicalPost, ExpandedLink, MediaItem, PostReference, ReferencedPost, post_url,
+};
 use html_escape::decode_html_entities;
 use nostr_sdk::prelude::{PublicKey, Tag, ToBech32};
 use serde_json::json;
@@ -24,8 +26,17 @@ pub struct Note {
     pub created_at: i64,
 }
 
-pub fn format_note(post: &CanonicalPost, media: &[PublishedMedia], known: &KnownAccounts) -> Note {
-    let body = expand_text(&post.text, post);
+pub fn format_note(
+    post: &CanonicalPost,
+    media: &[PublishedMedia],
+    quoted_media: &[PublishedMedia],
+    known: &KnownAccounts,
+) -> Note {
+    let mut body_ids = vec![post.id.as_str()];
+    if let Some(PostReference::Repost(original)) = &post.reference {
+        body_ids.extend(original.id.as_deref());
+    }
+    let body = expand_text(&post.text, &body_ids, &post.media, &post.links);
     let mut sections = match &post.reference {
         None => vec![body],
         Some(PostReference::Reply(original)) => {
@@ -36,7 +47,8 @@ pub fn format_note(post: &CanonicalPost, media: &[PublishedMedia], known: &Known
         }
         Some(PostReference::Quote(original)) => {
             let line = reference_line("💬 Quote of", original);
-            let quoted = expand_text(&original.text, post);
+            let ids = original.id.as_deref();
+            let quoted = expand_text(&original.text, ids.as_slice(), &original.media, &post.links);
             // The body usually ends with a link to the quoted post, which the line repeats.
             let body = match &original.id {
                 Some(id) => strip_status_link(&body, id),
@@ -48,17 +60,17 @@ pub fn format_note(post: &CanonicalPost, media: &[PublishedMedia], known: &Known
     let text = sections.join("\n");
     // Identical files re-hosted from different source URLs share one URL.
     let mut unique_media: Vec<&PublishedMedia> = Vec::new();
-    for item in media {
-        if !unique_media.iter().any(|known| known.url == item.url) {
-            unique_media.push(item);
-        }
+    let media_urls = new_media_urls(media, &text, &mut unique_media);
+    let quoted_urls = new_media_urls(quoted_media, &text, &mut unique_media);
+    // Each post is followed by its own media.
+    let quote = match &post.reference {
+        Some(PostReference::Quote(_)) => sections.pop(),
+        _ => None,
+    };
+    sections.push(media_urls);
+    if let Some(quote) = quote {
+        sections.push(format!("{quote}\n{quoted_urls}").trim_end().to_owned());
     }
-    let media_urls: Vec<&str> = unique_media
-        .iter()
-        .map(|item| item.url.as_str())
-        .filter(|url| !has_word(&text, url))
-        .collect();
-    sections.push(media_urls.join("\n"));
     if !has_word(&text, &post.url) {
         sections.push(post.url.clone());
     }
@@ -81,6 +93,25 @@ pub fn format_note(post: &CanonicalPost, media: &[PublishedMedia], known: &Known
         tags,
         created_at: post.created_at,
     }
+}
+
+/// One line per media item whose URL is not in the note yet.
+fn new_media_urls<'a>(
+    media: &'a [PublishedMedia],
+    text: &str,
+    unique_media: &mut Vec<&'a PublishedMedia>,
+) -> String {
+    let mut urls = Vec::new();
+    for item in media {
+        if unique_media.iter().any(|known| known.url == item.url) {
+            continue;
+        }
+        unique_media.push(item);
+        if !has_word(text, &item.url) {
+            urls.push(item.url.as_str());
+        }
+    }
+    urls.join("\n")
 }
 
 /// Kind 0 metadata JSON, always carrying the mirror disclaimer.
@@ -127,48 +158,51 @@ fn imeta_tag(media: &PublishedMedia) -> Tag {
 }
 
 /// Decode HTML entities, then replace short links. In that order, because expanded URLs can
-/// hold sequences such as `&lt=1` that must not be decoded.
-fn expand_text(text: &str, post: &CanonicalPost) -> String {
+/// hold sequences such as `&lt=1` that must not be decoded. `ids` and `media` are those of the
+/// post the text belongs to.
+fn expand_text(text: &str, ids: &[&str], media: &[MediaItem], links: &[ExpandedLink]) -> String {
     let mut text = decode_html_entities(text).into_owned();
-    let mut links: Vec<_> = post.links.iter().collect();
+    let mut links: Vec<_> = links.iter().collect();
     links.sort_by_key(|link| std::cmp::Reverse(link.short_url.len()));
+    // X adds one link to the text for all media of a post. The media itself is in the note.
+    let mut has_media_link = !media.is_empty();
     for link in links {
-        let replacement = if is_own_media_link(&link.expanded_url, post) {
+        if !text.contains(&link.short_url) {
+            continue;
+        }
+        let is_media_link = !media.is_empty() && is_media_page(&link.expanded_url, ids);
+        let replacement = if is_media_link {
+            has_media_link = false;
             ""
         } else {
             &link.expanded_url
         };
         text = text.replace(&link.short_url, replacement);
     }
-    let text = text.trim_end();
-    // X appends the media link to the text, and some sources do not say what it expands to.
-    // Any t.co link left at the end of a post with media is that one.
-    let text = match text.rsplit_once(char::is_whitespace) {
-        Some((head, last)) if is_unresolved_media_link(last, post) => head,
-        None if is_unresolved_media_link(text, post) => "",
-        _ => text,
-    };
+    // Some sources do not say what the media link expands to. It comes after the author's own
+    // links, so it is the last one that is still short.
+    if has_media_link && let Some(link) = last_short_link(&text) {
+        text = text.replace(link, "");
+    }
     text.trim().to_owned()
 }
 
-fn is_unresolved_media_link(word: &str, post: &CanonicalPost) -> bool {
-    !post.media.is_empty() && word.starts_with("https://t.co/")
+fn last_short_link(text: &str) -> Option<&str> {
+    text.split_whitespace().rev().find(|word| {
+        word.strip_prefix("https://t.co/").is_some_and(|token| {
+            !token.is_empty() && token.chars().all(|c| c.is_ascii_alphanumeric() || c == '…')
+        })
+    })
 }
 
-/// Whether a link points to the media page of this post (or of the post it reposts).
-fn is_own_media_link(expanded_url: &str, post: &CanonicalPost) -> bool {
+/// Whether a link points to the media page of one of the posts.
+fn is_media_page(expanded_url: &str, ids: &[&str]) -> bool {
     let Some((_, path)) = expanded_url.split_once("/status/") else {
         return false;
     };
     let mut segments = path.split('/');
-    let id = segments.next();
-    let is_media_page = matches!(segments.next(), Some("photo" | "video"));
-    let reposted_id = match &post.reference {
-        Some(PostReference::Repost(original)) => original.id.as_deref(),
-        _ => None,
-    };
-    let is_own = id == Some(post.id.as_str()) || (id.is_some() && id == reposted_id);
-    is_media_page && is_own && !post.media.is_empty()
+    let is_own = segments.next().is_some_and(|id| ids.contains(&id));
+    is_own && matches!(segments.next(), Some("photo" | "video"))
 }
 
 fn reference_line(label: &str, original: &ReferencedPost) -> String {

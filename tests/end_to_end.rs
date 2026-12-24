@@ -11,7 +11,7 @@ use nostr_sdk::prelude::{Event, EventBuilder, FinalizeEvent, Kind, MockRelay};
 use nostrweet::config::Config;
 use nostrweet::keys::Mnemonic;
 use nostrweet::media::MediaUploader;
-use nostrweet::model::{CanonicalPost, MediaItem, TimelineQuery};
+use nostrweet::model::{CanonicalPost, MediaItem, PostReference, ReferencedPost, TimelineQuery};
 use nostrweet::nostr::{NostrPublisher, NostrSdkPublisher};
 use nostrweet::source::{PostSource, Timeline};
 use nostrweet::store::Store;
@@ -173,6 +173,34 @@ async fn mirrors_a_post_and_survives_a_relay_outage() -> Result<()> {
     assert_eq!(tag("x"), sha256);
     let lifetime = tag("expiration").parse::<u64>()? - auth.created_at.as_secs();
     assert!((299..=300).contains(&lifetime), "{lifetime}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn quoted_media_is_rehosted() -> Result<()> {
+    let images = HttpMock::start(|_, _| Response::new(200, IMAGE)).await?;
+    let blossom = HttpMock::start(|request, _| accept_upload(request)).await?;
+    let config = config(&format!(
+        "[media]\nblossom_servers = ['{blossom}']\nrequire_blossom = true",
+        blossom = blossom.url
+    ))?;
+    let relay = MockPublisher::default();
+    let store = Store::open_in_memory()?;
+    let mut quote = post("1", "nasa", 100, "Hello");
+    quote.reference = Some(PostReference::Quote(ReferencedPost {
+        media: vec![MediaItem {
+            url: format!("{url}/a.jpg", url = images.url),
+            mime_type: None,
+        }],
+        ..Default::default()
+    }));
+    store.upsert_post(&quote, NOW)?;
+    let outbox = outbox(&config, &relay)?;
+    assert_eq!(publish(&outbox, &store, NOW).await?, report(1, 0));
+    let sha256 = hex::encode(Sha256::digest(IMAGE));
+    let content = &relay.accepted().notes[0].1.content;
+    let expected = format!("💬 Quote of\nhttps://cdn.example/{sha256}.jpg");
+    assert!(content.contains(&expected), "{content}");
     Ok(())
 }
 
@@ -352,7 +380,7 @@ async fn sdk_publisher_round_trip() -> Result<()> {
     let keys = mnemonic.derive_keys("nasa")?;
     let other = mnemonic.derive_keys("esa")?.public_key();
     let post = post("1", "nasa", 1_768_046_400, "Hello");
-    let note = nostrweet::format::format_note(&post, &[], &Default::default());
+    let note = nostrweet::format::format_note(&post, &[], &[], &Default::default());
 
     let author = keys.public_key();
     let missing = publisher.find_note_by_source_url(&author, &post.url);
@@ -376,7 +404,7 @@ async fn sdk_publisher_round_trip() -> Result<()> {
 async fn an_unrelated_note_from_a_sloppy_relay_is_not_a_match() -> Result<()> {
     let keys = Mnemonic::parse(MNEMONIC)?.derive_keys("nasa")?;
     let mirrored = post("1", "nasa", 100, "Hello");
-    let note = nostrweet::format::format_note(&mirrored, &[], &Default::default());
+    let note = nostrweet::format::format_note(&mirrored, &[], &[], &Default::default());
     let event = EventBuilder::new(Kind::TextNote, note.content)
         .tags(note.tags)
         .finalize(&keys)?;

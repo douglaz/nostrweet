@@ -4,6 +4,7 @@ mod common;
 
 use anyhow::{Context, Result};
 use common::{HttpMock, Response};
+use nostrweet::format::{KnownAccounts, format_note};
 use nostrweet::model::{CanonicalPost, MediaItem, PostReference, ReferencedPost, TimelineQuery};
 use nostrweet::source::PostSource;
 use nostrweet::source::apify::{ApifyPreset, ApifySource};
@@ -23,6 +24,7 @@ fn reference(id: Option<&str>, handle: &str, text: &str) -> ReferencedPost {
         id: id.map(str::to_owned),
         author_handle: Some(handle.to_owned()),
         text: text.to_owned(),
+        media: Vec::new(),
     }
 }
 
@@ -67,8 +69,17 @@ fn apidojo_lite_payload() -> Result<()> {
     let [quote, repost, reply] = &posts[..] else {
         anyhow::bail!("expected three posts: {posts:?}");
     };
-    let expected = PostReference::Quote(reference(Some("555"), "esa", "Ariane &amp; friends"));
+    let text = "Ariane &amp; friends https://t.co/pic0";
+    let expected = PostReference::Quote(ReferencedPost {
+        media: quote.quoted_media().to_vec(),
+        ..reference(Some("555"), "esa", text)
+    });
     assert_eq!(quote.reference, Some(expected));
+    assert_eq!(
+        urls(quote.quoted_media()),
+        ["https://pbs.twimg.com/media/Q1.jpg"]
+    );
+    assert!(quote.media.is_empty());
     assert_eq!(
         quote.links[0].expanded_url,
         "https://twitter.com/esa/status/555"
@@ -91,28 +102,50 @@ fn apidojo_lite_payload() -> Result<()> {
     Ok(())
 }
 
+/// The fixture has the exact shape of live output, with made-up content.
 #[test]
 fn danek_payload() -> Result<()> {
     let posts = parse(
         ApifyPreset::DanekTimeline,
         include_str!("fixtures/danek.json"),
     )?;
-    let [mixed, media_only] = &posts[..] else {
-        anyhow::bail!("expected two posts: {posts:?}");
-    };
-    assert_eq!(mixed.id, "3001");
-    assert_eq!(mixed.author_name.as_deref(), Some("NASA"));
+    assert_eq!(posts[0].id, "3001");
+    assert_eq!(posts[0].author_handle, "orbitlab_demo");
+    assert_eq!(posts[0].author_name.as_deref(), Some("Orbit Lab Demo"));
+    assert_eq!(posts[0].created_at, 1_768_046_400);
+    assert!(posts[0].text.len() > 280 && posts[0].text.ends_with("End of the log."));
+    assert_eq!(posts[1].mentions, ["cometclub_demo"]);
+
+    let notes: Vec<String> = posts[1..]
+        .iter()
+        .map(|post| {
+            let media: Vec<_> = post.media.iter().map(Into::into).collect();
+            let quoted: Vec<_> = post.quoted_media().iter().map(Into::into).collect();
+            format_note(post, &media, &quoted, &KnownAccounts::new()).content
+        })
+        .collect();
+    let url = "https://x.com/orbitlab_demo/status";
+    let quote = "💬 Quote of @cometclub_demo https://x.com/cometclub_demo/status";
+    let photo = "https://pbs.twimg.com/media";
     assert_eq!(
-        urls(&mixed.media),
+        notes,
         [
-            "https://pbs.twimg.com/media/C1.jpg",
-            "https://video.twimg.com/c.mp4"
+            format!("Crew arrival with @CometClub_Demo 👩‍🚀\n\n{photo}/D1.jpg\n\n{url}/3002"),
+            format!("{photo}/D2.jpg\n\n{url}/3003"),
+            format!(
+                "Read the report: https://orbitlab.example/report\n\n{photo}/D3.jpg\n\n{url}/3004"
+            ),
+            // The best MP4 rather than the HLS playlist, which has no bitrate.
+            format!(
+                "Engine test\n\n{photo}/D4.jpg\n\
+                 https://video.twimg.com/demo/D5-high.mp4\n\n{url}/3005"
+            ),
+            format!("Well said\n\n{quote}/4001\nComets & tails\n{photo}/D6.jpg\n\n{url}/3006"),
+            // Without media, the short link in the quoted text is not a media link.
+            format!(
+                "Agreed #demo\n\n{quote}/4002\nMore on this: https://t.co/demoLink02\n\n{url}/3007"
+            ),
         ]
-    );
-    assert_eq!(media_only.text, "");
-    assert_eq!(
-        urls(&media_only.media),
-        ["https://pbs.twimg.com/media/C2.jpg"]
     );
     Ok(())
 }

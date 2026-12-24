@@ -81,6 +81,7 @@ fn post(source: &str, item: &Value, fallback_handle: Option<&str>) -> Result<Can
         }
         Some(PostReference::Repost(ReferencedPost {
             text: String::new(),
+            media: Vec::new(),
             ..referenced(original)
         }))
     } else if let Some((handle, original)) = legacy_repost(item, &text) {
@@ -203,6 +204,7 @@ fn referenced(item: &Value) -> ReferencedPost {
         id: post_id(item),
         author_handle: author_handle(item),
         text: text(item),
+        media: media(item),
     }
 }
 
@@ -242,7 +244,7 @@ fn reply(item: &Value) -> Option<PostReference> {
     Some(PostReference::Reply(ReferencedPost {
         id,
         author_handle,
-        text: String::new(),
+        ..Default::default()
     }))
 }
 

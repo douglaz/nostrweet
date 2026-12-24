@@ -32,6 +32,15 @@ pub struct CanonicalPost {
     pub raw_json: Value,
 }
 
+impl CanonicalPost {
+    pub fn quoted_media(&self) -> &[MediaItem] {
+        match &self.reference {
+            Some(PostReference::Quote(quoted)) => &quoted.media,
+            _ => &[],
+        }
+    }
+}
+
 /// A shortened link and what it points to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpandedLink {
@@ -62,6 +71,8 @@ pub struct ReferencedPost {
     pub id: Option<String>,
     pub author_handle: Option<String>,
     pub text: String,
+    /// Only set for quotes: the media of a repost is the media of the post itself.
+    pub media: Vec<MediaItem>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

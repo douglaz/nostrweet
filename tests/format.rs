@@ -37,6 +37,7 @@ fn original(id: &str, handle: &str, text: &str) -> ReferencedPost {
         id: Some(id.to_owned()),
         author_handle: Some(handle.to_owned()),
         text: text.to_owned(),
+        media: Vec::new(),
     }
 }
 
@@ -63,7 +64,7 @@ fn post_with_links_and_media() {
     post.media = vec![media("https://pbs.twimg.com/1.jpg")];
     // Identical files behind two source URLs end up at one Blossom URL.
     let media = published("https://cdn.example/1.jpg");
-    let note = format_note(&post, &[media.clone(), media], &KnownAccounts::new());
+    let note = format_note(&post, &[media.clone(), media], &[], &KnownAccounts::new());
     assert_eq!(
         note.content,
         "Q&A 🚀 https://nasa.gov/?x=2&lt=1 then\n\n\
@@ -95,6 +96,7 @@ fn media_only_post_has_no_stray_link() {
         let note = format_note(
             &post,
             &[published("https://pbs.twimg.com/1.jpg")],
+            &[],
             &KnownAccounts::new(),
         );
         assert_eq!(
@@ -104,8 +106,66 @@ fn media_only_post_has_no_stray_link() {
     }
     // Without media, an unexpanded link is all the reader has, so it stays.
     let post = post("10", "nasa", 1000, "See https://t.co/raw");
-    let note = format_note(&post, &[], &KnownAccounts::new());
+    let note = format_note(&post, &[], &[], &KnownAccounts::new());
     assert!(note.content.starts_with("See https://t.co/raw\n"));
+}
+
+#[test]
+fn only_the_media_link_is_stripped() {
+    let note = |text: &str, links| {
+        let mut post = post("10", "nasa", 1000, text);
+        post.media = vec![media("https://pbs.twimg.com/1.jpg")];
+        post.links = links;
+        let content = format_note(&post, &[], &[], &KnownAccounts::new()).content;
+        content.replace("\n\nhttps://x.com/nasa/status/10", "")
+    };
+    let article = || link("https://t.co/a", "https://nasa.gov/a");
+    // A media link that is not last, and a link of the author that is.
+    assert_eq!(note("Look https://t.co/m\n#space", vec![]), "Look \n#space");
+    assert_eq!(
+        note("https://t.co/m Read https://t.co/a", vec![article()]),
+        "Read https://nasa.gov/a"
+    );
+    // One link per post is for media, so other unexplained links stay.
+    assert_eq!(
+        note("Read https://t.co/x https://t.co/m", vec![]),
+        "Read https://t.co/x"
+    );
+    let own = link("https://t.co/m", "https://x.com/nasa/status/10/photo/1");
+    assert_eq!(
+        note("Read https://t.co/x https://t.co/m", vec![own]),
+        "Read https://t.co/x"
+    );
+}
+
+#[test]
+fn quoted_media_stays_with_the_quote() {
+    let mut quote = post("10", "nasa", 1000, "Ours https://t.co/own");
+    quote.media = vec![media("https://pbs.twimg.com/own.jpg")];
+    let mut quoted = original("9", "esa", "Theirs https://t.co/their");
+    quoted.media = vec![media("https://pbs.twimg.com/their.jpg")];
+    quote.links = vec![link(
+        "https://t.co/their",
+        "https://x.com/esa/status/9/photo/1",
+    )];
+    quote.reference = Some(PostReference::Quote(quoted));
+    let own = published("https://cdn.example/own.jpg");
+    let their = published("https://cdn.example/their.jpg");
+    // The same file in both posts is shown once.
+    let note = format_note(
+        &quote,
+        std::slice::from_ref(&own),
+        &[own.clone(), their],
+        &KnownAccounts::new(),
+    );
+    assert_eq!(
+        note.content,
+        "Ours\n\nhttps://cdn.example/own.jpg\n\n\
+         💬 Quote of @esa https://x.com/esa/status/9\nTheirs\nhttps://cdn.example/their.jpg\n\n\
+         https://x.com/nasa/status/10"
+    );
+    let imeta = tags(&note).into_iter().filter(|tag| tag[0] == "imeta");
+    assert_eq!(imeta.count(), 2);
 }
 
 #[test]
@@ -115,7 +175,7 @@ fn replies_quotes_and_reposts() {
     let mut reply = post("10", "nasa", 1000, "Agreed!");
     reply.reference = Some(PostReference::Reply(original("9", "esa", "")));
     assert_eq!(
-        format_note(&reply, &[], &known).content,
+        format_note(&reply, &[], &[], &known).content,
         "↩️ Reply to @esa https://x.com/esa/status/9\n\nAgreed!\n\nhttps://x.com/nasa/status/10"
     );
 
@@ -130,7 +190,7 @@ fn replies_quotes_and_reposts() {
         "Ariane &amp; co",
     )));
     assert_eq!(
-        format_note(&quote, &[], &known).content,
+        format_note(&quote, &[], &[], &known).content,
         "Look\n\n💬 Quote of @esa https://x.com/esa/status/9\nAriane & co\n\n\
          https://x.com/nasa/status/10"
     );
@@ -140,7 +200,13 @@ fn replies_quotes_and_reposts() {
     repost.media = vec![media("https://video.twimg.com/v.mp4")];
     repost.reference = Some(PostReference::Repost(original("9", "esa", "")));
     assert_eq!(
-        format_note(&repost, &[published("https://cdn.example/v.mp4")], &known).content,
+        format_note(
+            &repost,
+            &[published("https://cdn.example/v.mp4")],
+            &[],
+            &known
+        )
+        .content,
         "🔁 Repost of @esa https://x.com/esa/status/9\n\nLift-off!\n\n\
          https://cdn.example/v.mp4\n\nhttps://x.com/nasa/status/10"
     );
@@ -152,7 +218,7 @@ fn resolves_only_real_mentions_of_known_accounts() -> Result<()> {
     let known = KnownAccounts::from([("esa".to_owned(), esa)]);
     let npub = esa.to_bech32()?;
     let text = "Hi @ESA, (@esa) not @esa_fan, me@esa.int or https://medium.com/@esa olá@esa";
-    let note = format_note(&post("10", "nasa", 1000, text), &[], &known);
+    let note = format_note(&post("10", "nasa", 1000, text), &[], &[], &known);
     assert_eq!(
         note.content,
         format!(
