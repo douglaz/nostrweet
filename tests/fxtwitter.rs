@@ -228,6 +228,14 @@ async fn timelines_are_read_page_by_page() -> Result<()> {
     assert_eq!(server.requests().len(), 8);
     let path = &server.requests()[6].path;
     assert!(path.starts_with("/2/profile/id:900000001/statuses?"));
+
+    // An error, so that a fallback gets its chance.
+    let renamed = TimelineQuery {
+        handle: "old_handle".to_owned(),
+        ..since
+    };
+    let renamed = client.fetch_timeline(&renamed).await;
+    assert!(format!("{renamed:?}").contains("is now @orbitlab_demo"));
     Ok(())
 }
 

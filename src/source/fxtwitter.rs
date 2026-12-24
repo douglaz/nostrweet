@@ -145,6 +145,9 @@ impl PostSource for FxTwitterClient {
                 break;
             }
         }
+        if let Some(CanonicalPost { author_handle, .. }) = timeline.posts.first() {
+            ensure_same_handle(&query.handle, author_handle)?;
+        }
         Ok(timeline)
     }
 
@@ -157,12 +160,17 @@ impl PostSource for FxTwitterClient {
             Some(id) => self.fetch_profile_by_id(id).await?,
             None => self.fetch_user(handle).await?,
         };
-        if let Some(AuthorProfile { handle: found, .. }) = &profile {
-            // The account was renamed, and somebody else may have the handle now.
-            ensure!(found == handle, "The account of @{handle} is now @{found}");
+        if let Some(profile) = &profile {
+            ensure_same_handle(handle, &profile.handle)?;
         }
         Ok(profile)
     }
+}
+
+/// An id still finds an account that was renamed, but its handle may be somebody else's now.
+fn ensure_same_handle(handle: &str, found: &str) -> Result<()> {
+    ensure!(found == handle, "The account of @{handle} is now @{found}");
+    Ok(())
 }
 
 fn account(handle: &str, author_id: Option<&str>) -> String {
