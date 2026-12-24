@@ -8,7 +8,7 @@ use crate::model::{AuthorProfile, CanonicalPost, MediaItem, TimelineQuery};
 use crate::nostr::NostrPublisher;
 use crate::source::PostSource;
 use crate::source::fxtwitter::FxTwitterClient;
-use crate::store::{QueuedPost, Store};
+use crate::store::{Account, QueuedPost, Store};
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use nostr_sdk::prelude::Keys;
@@ -28,6 +28,8 @@ const PROFILE_RETRY_SECS: i64 = 3600;
 const MAX_FAILED_FIRST_ATTEMPTS: usize = 3;
 /// Leave the other retries for a later run after this many failed, but still try new posts.
 const MAX_FAILED_RETRIES: usize = 10;
+/// Leave the other queued profiles for a later run after this many failed: posts come after them.
+const MAX_FAILED_PROFILES: usize = 3;
 /// Stop a publish run after this many failures of any kind: each can take many seconds, and the
 /// daemon has to get back to polling.
 const MAX_FAILURES: usize = 20;
@@ -88,7 +90,8 @@ impl Outbox {
         })
     }
 
-    /// Publish every due post until none is left, `stop` turns true or publishing keeps failing.
+    /// Publish the queued profiles, then every due post until none is left, `stop` turns true or
+    /// publishing keeps failing. The report counts posts only.
     pub async fn publish_pending(
         &self,
         store: &Store,
@@ -96,6 +99,8 @@ impl Outbox {
         stop: &watch::Receiver<bool>,
     ) -> Result<PublishReport> {
         let clock = Clock::start(now);
+        self.publish_pending_profiles(store, now, &clock, stop)
+            .await?;
         let mut report = PublishReport::default();
         let mut failed_first_attempts = 0;
         let mut failed_retries = 0;
@@ -135,6 +140,35 @@ impl Outbox {
             }
         }
         Ok(report)
+    }
+
+    /// A profile that cannot be published stays queued and never holds up the posts.
+    async fn publish_pending_profiles(
+        &self,
+        store: &Store,
+        now: i64,
+        clock: &Clock,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<()> {
+        let mut failed = 0;
+        for handle in store.pending_profiles(now)? {
+            if *stop.borrow() || failed >= MAX_FAILED_PROFILES {
+                break;
+            }
+            let result = async {
+                match queued_profile(&store.account(&handle)?)? {
+                    Some(profile) => self.sync_profile(store, &profile, now).await,
+                    None => Ok(()),
+                }
+            }
+            .await;
+            if let Err(error) = result {
+                warn!("Failed to publish the queued profile of @{handle}, will retry: {error:#}");
+                store.delay_pending_profile(&handle, clock.now() + PROFILE_RETRY_SECS)?;
+                failed += 1;
+            }
+        }
+        Ok(())
     }
 
     async fn publish_post(&self, store: &Store, queued: &QueuedPost, now: i64) -> Result<String> {
@@ -191,29 +225,30 @@ impl Outbox {
         Ok(())
     }
 
-    /// Publish the profile and relay list if they changed or were last sent over a day ago.
-    pub async fn sync_profile(
-        &self,
-        store: &Store,
-        profile: &AuthorProfile,
-        now: i64,
-    ) -> Result<()> {
+    /// Publish the profile and relay list if they changed or were last sent over a day ago. Once
+    /// both are out, nothing is left of a profile that was queued before.
+    async fn sync_profile(&self, store: &Store, profile: &AuthorProfile, now: i64) -> Result<()> {
         let handle = &profile.handle;
         let metadata = format_profile(profile);
         let hash = hex::encode(Sha256::digest(&metadata));
         let account = store.account(handle)?;
         let is_unchanged = account.last_profile_hash.as_ref() == Some(&hash);
-        if is_unchanged && !is_stale(account.last_profile_sync_at, now) {
-            return self.sync_relay_list(store, handle, false).await;
+        let is_due = !is_unchanged || is_stale(account.last_profile_sync_at, now);
+        if is_due {
+            let keys = self.mnemonic.derive_keys(handle)?;
+            self.publisher
+                .publish_profile(&keys, &metadata)
+                .await
+                .with_context(|| format!("Failed to publish the profile of @{handle}"))?;
+            store.record_profile_sync(handle, &hash, now)?;
+            info!("Published the profile of @{handle}");
         }
-        let keys = self.mnemonic.derive_keys(handle)?;
-        self.publisher
-            .publish_profile(&keys, &metadata)
-            .await
-            .with_context(|| format!("Failed to publish the profile of @{handle}"))?;
-        store.record_profile_sync(handle, &hash, now)?;
-        info!("Published the profile of @{handle}");
-        self.sync_relay_list(store, handle, is_unchanged).await
+        self.sync_relay_list(store, handle, is_due && is_unchanged)
+            .await?;
+        if let Some(json) = &account.pending_profile_json {
+            store.clear_pending_profile(handle, json)?;
+        }
+        Ok(())
     }
 
     /// Fetch and publish the profile once a day, or after an hour if that failed: each fetch can
@@ -241,16 +276,20 @@ impl Outbox {
                 found = client.fetch_profile(handle, author_id).await;
             }
             if let Ok(Some(profile)) = &found {
+                // An older queued profile must not replace this one later.
+                if account.pending_profile_json.is_some() {
+                    store.save_pending_profile(profile)?;
+                }
                 return self.sync_profile(store, profile, now).await;
             }
-            // Without profile data, publish the mirror disclaimer once, and never over a fuller
-            // profile from an earlier source.
+            // Without profile data, publish the queued profile or else the mirror disclaimer once,
+            // and never over a fuller profile from an earlier source.
             if account.last_profile_hash.is_none() {
-                let minimal = AuthorProfile {
+                let profile = queued_profile(&account)?.unwrap_or_else(|| AuthorProfile {
                     handle: handle.to_owned(),
                     ..Default::default()
-                };
-                self.sync_profile(store, &minimal, now).await?;
+                });
+                self.sync_profile(store, &profile, now).await?;
             }
             found.map(|_| ())
         }
@@ -261,6 +300,15 @@ impl Outbox {
         }
         result
     }
+}
+
+fn queued_profile(account: &Account) -> Result<Option<AuthorProfile>> {
+    account
+        .pending_profile_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .context("Queued profile is unreadable")
 }
 
 fn is_stale(last_sync_at: Option<i64>, now: i64) -> bool {

@@ -39,8 +39,8 @@ else can recover it.
 |---------|--------------|
 | `sync` | Fetch new posts and publish the queue once (`--ingest-only`, `--publish-only`, `--dry-run`) |
 | `daemon` | Poll every account on its own schedule until SIGINT or SIGTERM |
-| `import <file>` | Queue posts from a JSON file (`--preset` for Apify exports, `--publish` to send them) |
-| `fetch <url or id>` | Queue one post from FxTwitter (`--thread` for all of its thread, `--publish` to send the queue and the author's profile, `--dry-run`) |
+| `import <file>` | Queue posts and profiles from a JSON file (`--preset` for Apify exports, `--publish` to send them) |
+| `fetch <url or id>` | Queue one post and its author's profile from FxTwitter (`--thread` for all of its thread, `--publish` to send the queue, `--dry-run`) |
 | `status` | Show the cursor, queue counts and last error of each account |
 | `retry-failed` | Make failed posts due immediately |
 | `init-config` | Write a commented example configuration |

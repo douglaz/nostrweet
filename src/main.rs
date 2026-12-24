@@ -58,7 +58,7 @@ enum Command {
         #[command(flatten)]
         config: ConfigArg,
     },
-    /// Queue posts from a local JSON file
+    /// Queue posts and profiles from a local JSON file
     Import {
         file: PathBuf,
         #[command(flatten)]
@@ -66,11 +66,11 @@ enum Command {
         /// The file is an Apify dataset export of this actor instead of canonical JSON
         #[arg(long)]
         preset: Option<ApifyPreset>,
-        /// Publish the queue and any profiles in the file afterwards
+        /// Publish the queue afterwards
         #[arg(long)]
         publish: bool,
     },
-    /// Queue a single post, fetched for free from FxTwitter
+    /// Queue a single post and its author's profile, fetched for free from FxTwitter
     Fetch {
         /// URL or numeric id of the post
         post: String,
@@ -79,7 +79,7 @@ enum Command {
         /// Fetch the whole thread around the post
         #[arg(long)]
         thread: bool,
-        /// Publish the queue and the author's profile afterwards
+        /// Publish the queue afterwards
         #[arg(long)]
         publish: bool,
         /// Print the notes, but store and publish nothing
@@ -276,7 +276,7 @@ async fn run_fetch(
     queue_posts(config, &posts, &profiles, publish).await
 }
 
-/// Queue posts, then publish the profiles and the whole queue if asked to.
+/// Queue posts and profiles, then publish the whole queue if asked to.
 async fn queue_posts(
     config: &Config,
     posts: &[CanonicalPost],
@@ -289,15 +289,15 @@ async fn queue_posts(
     for post in posts {
         inserted += usize::from(store.upsert_post(post, now)?);
     }
+    for profile in profiles {
+        store.save_pending_profile(profile)?;
+    }
     let total = posts.len();
     println!("Queued {inserted} new posts out of {total}");
     if !publish {
         return Ok(());
     }
     let outbox = connect_outbox(config).await?;
-    for profile in profiles {
-        outbox.sync_profile(&store, profile, now).await?;
-    }
     let failed = publish_queue(&outbox, &store).await?.failed;
     ensure!(
         failed == 0,

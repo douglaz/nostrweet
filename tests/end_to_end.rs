@@ -11,8 +11,11 @@ use nostr_sdk::prelude::{Event, EventBuilder, FinalizeEvent, Kind, MockRelay};
 use nostrweet::config::Config;
 use nostrweet::keys::Mnemonic;
 use nostrweet::media::MediaUploader;
-use nostrweet::model::{CanonicalPost, MediaItem, PostReference, ReferencedPost, TimelineQuery};
+use nostrweet::model::{
+    AuthorProfile, CanonicalPost, MediaItem, PostReference, ReferencedPost, TimelineQuery,
+};
 use nostrweet::nostr::{NostrPublisher, NostrSdkPublisher};
+use nostrweet::source::fixture::FixtureSource;
 use nostrweet::source::{PostSource, Timeline};
 use nostrweet::store::Store;
 use nostrweet::sync::{
@@ -336,6 +339,92 @@ async fn a_new_relay_list_is_published_without_a_profile() -> Result<()> {
     let published: Vec<_> = accepted.relay_lists.iter().map(|(_, list)| list).collect();
     assert_eq!(published, [&lists[0], &lists[1]]);
     assert_eq!(accepted.profiles.len(), 1);
+    Ok(())
+}
+
+fn profile(handle: &str, bio: &str) -> AuthorProfile {
+    AuthorProfile {
+        handle: handle.to_owned(),
+        bio: Some(bio.to_owned()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_refused_profile_or_relay_list_does_not_hold_up_the_notes() -> Result<()> {
+    let config = config("")?;
+    for refused in [Kind::Metadata, Kind::RelayList] {
+        let relay = MockPublisher::default();
+        let outbox = outbox(&config, &relay)?;
+        let store = Store::open_in_memory()?;
+        store.save_pending_profile(&profile("nasa", "Exploring"))?;
+        store.upsert_post(&post("1", "nasa", 100, "Hello"), NOW)?;
+        relay.set_refused(Some(refused));
+        assert_eq!(publish(&outbox, &store, NOW).await?, report(1, 0));
+        assert!(store.account("nasa")?.pending_profile_json.is_some());
+
+        // It is tried again after an hour, and never again once both are out.
+        relay.set_refused(None);
+        assert!(store.pending_profiles(NOW + 3599)?.is_empty());
+        for minutes in [61, 62] {
+            publish(&outbox, &store, NOW + minutes * 60).await?;
+        }
+        assert_eq!(store.account("nasa")?.pending_profile_json, None);
+        let accepted = relay.accepted();
+        assert_eq!(
+            (accepted.profiles.len(), accepted.relay_lists.len()),
+            (1, 1)
+        );
+        assert!(accepted.profiles[0].1.contains("Exploring"));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_outage_leaves_most_queued_profiles_for_the_next_run() -> Result<()> {
+    let config = config("")?;
+    let relay = MockPublisher::default();
+    let outbox = outbox(&config, &relay)?;
+    let store = Store::open_in_memory()?;
+    for handle in ["a", "b", "c", "d", "e"] {
+        store.save_pending_profile(&profile(handle, "Exploring"))?;
+    }
+    relay.set_offline(true);
+    publish(&outbox, &store, NOW).await?;
+    assert_eq!(store.pending_profiles(NOW)?, ["d", "e"]);
+    Ok(())
+}
+
+/// The refresh of a configured account comes before the queue is published.
+#[tokio::test]
+async fn a_refresh_and_a_queued_profile_do_not_undo_each_other() -> Result<()> {
+    let config = config("")?;
+    let without_profiles = Timelines {
+        posts: Vec::new(),
+        limits: Mutex::default(),
+    };
+    let with_newer = FixtureSource {
+        posts: Vec::new(),
+        profiles: vec![profile("nasa", "Newer")],
+    };
+    let sources: [(&dyn PostSource, &str); 2] =
+        [(&without_profiles, "Queued"), (&with_newer, "Newer")];
+    for (source, expected) in sources {
+        let relay = MockPublisher::default();
+        let outbox = outbox(&config, &relay)?;
+        let store = Store::open_in_memory()?;
+        store.save_pending_profile(&profile("nasa", "Queued"))?;
+        // Only half of the refresh works, so something is left for the queue to do.
+        relay.set_refused(Some(Kind::RelayList));
+        refresh_profiles(&config, &store, source, &outbox, NOW).await;
+        relay.set_refused(None);
+        publish(&outbox, &store, NOW).await?;
+        assert_eq!(relay.accepted().relay_lists.len(), 1);
+        let profiles = relay.accepted().profiles;
+        assert_eq!(profiles.len(), 1, "{profiles:?}");
+        assert!(profiles[0].1.contains(expected), "{profiles:?}");
+        assert_eq!(store.account("nasa")?.pending_profile_json, None);
+    }
     Ok(())
 }
 

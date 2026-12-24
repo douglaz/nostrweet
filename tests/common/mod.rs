@@ -1,7 +1,7 @@
 //! Offline stand-ins for the services nostrweet talks to.
 #![allow(dead_code, reason = "each test binary uses a different part")]
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
 use nostr_sdk::prelude::{EventBuilder, EventId, FinalizeEvent, Keys, Kind, PublicKey, Timestamp};
 use nostrweet::format::Note;
@@ -152,6 +152,7 @@ pub const UNWANTED: &str = "unwanted";
 #[derive(Clone, Default)]
 pub struct MockPublisher {
     offline: Arc<AtomicBool>,
+    refused: Arc<Mutex<Option<Kind>>>,
     /// How long an attempt takes to fail while offline.
     pub timeout: Duration,
     accepted: Arc<Mutex<Accepted>>,
@@ -160,6 +161,16 @@ pub struct MockPublisher {
 impl MockPublisher {
     pub fn set_offline(&self, offline: bool) {
         self.offline.store(offline, Ordering::SeqCst);
+    }
+
+    /// Refuse profiles (`Kind::Metadata`) or relay lists (`Kind::RelayList`), but nothing else.
+    pub fn set_refused(&self, kind: Option<Kind>) {
+        *lock(&self.refused) = kind;
+    }
+
+    fn check_kind(&self, kind: Kind) -> Result<()> {
+        ensure!(*lock(&self.refused) != Some(kind), "blocked: {kind}");
+        Ok(())
     }
 
     pub fn accepted(&self) -> Accepted {
@@ -210,6 +221,7 @@ impl NostrPublisher for MockPublisher {
 
     async fn publish_profile(&self, keys: &Keys, metadata: &str) -> Result<()> {
         self.check_online().await?;
+        self.check_kind(Kind::Metadata)?;
         lock(&self.accepted)
             .profiles
             .push((keys.public_key(), metadata.to_owned()));
@@ -218,6 +230,7 @@ impl NostrPublisher for MockPublisher {
 
     async fn publish_relay_list(&self, keys: &Keys, relays: &[String]) -> Result<()> {
         self.check_online().await?;
+        self.check_kind(Kind::RelayList)?;
         lock(&self.accepted)
             .relay_lists
             .push((keys.public_key(), relays.to_vec()));

@@ -61,6 +61,24 @@ async fn fetch_previews_queues_and_publishes_without_an_apify_token() -> Result<
     let author_id = store.account("orbitlab_demo")?.author_id;
     assert_eq!(author_id.as_deref(), Some("900000001"));
     assert_eq!(store.status_summary()?[0].pending, 1);
+    let queued_profile = store.account("orbitlab_demo")?.pending_profile_json;
+    assert!(queued_profile.is_some_and(|json| json.contains("Simulated flights &amp; logs")));
+
+    // The queue holds everything a later run needs, for an account that is not configured.
+    let key = Mnemonic::parse(MNEMONIC)?.derive_keys("orbitlab_demo")?;
+    let client = Client::builder().build();
+    client.add_relay(relay_url.as_str()).await?;
+    client.connect().and_wait(Duration::from_secs(5)).await;
+    let filter = Filter::new().author(key.public_key());
+    let args = ["sync", "--publish-only"];
+    let published = nostrweet(dir.path(), Some(MNEMONIC), &args).await?;
+    assert!(published.status.success(), "{published:?}");
+    assert_eq!(store.status_summary()?[0].published, 1);
+    let account = store.account("orbitlab_demo")?;
+    assert_eq!(account.pending_profile_json, None);
+    let events = client.fetch_events(filter.clone()).await?;
+    let count = |kind| events.iter().filter(|event| event.kind == kind).count();
+    assert_eq!((count(Kind::TextNote), count(Kind::Metadata)), (1, 1));
 
     let args = ["fetch", url, "--thread", "--publish"];
     let published = nostrweet(dir.path(), Some(MNEMONIC), &args).await?;
@@ -68,11 +86,6 @@ async fn fetch_previews_queues_and_publishes_without_an_apify_token() -> Result<
     let status = &store.status_summary()?[0];
     assert_eq!((status.pending, status.published), (0, 3));
 
-    let key = Mnemonic::parse(MNEMONIC)?.derive_keys("orbitlab_demo")?;
-    let client = Client::builder().build();
-    client.add_relay(relay_url.as_str()).await?;
-    client.connect().and_wait(Duration::from_secs(5)).await;
-    let filter = Filter::new().author(key.public_key());
     let events = client.fetch_events(filter).await?;
     let count = |kind| events.iter().filter(|event| event.kind == kind).count();
     assert_eq!(count(Kind::TextNote), 3);

@@ -1,6 +1,6 @@
 //! SQLite outbox: every ingested post stays here until it has been published.
 
-use crate::model::CanonicalPost;
+use crate::model::{AuthorProfile, CanonicalPost};
 use anyhow::{Context, Result, bail};
 use rusqlite::backup::Backup;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
@@ -20,7 +20,10 @@ CREATE TABLE accounts (
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
     next_poll_at         INTEGER NOT NULL DEFAULT 0,
     author_id            TEXT,
-    last_relay_list_hash TEXT
+    last_relay_list_hash TEXT,
+    -- A fetched or imported profile that no relay has accepted yet.
+    pending_profile_json     TEXT,
+    pending_profile_retry_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE posts (
     post_id        TEXT PRIMARY KEY,
@@ -55,6 +58,8 @@ CREATE INDEX media_cache_sha256 ON media_cache (sha256);
 const MIGRATE_1_TO_2: &str = "
 ALTER TABLE accounts ADD COLUMN author_id TEXT;
 ALTER TABLE accounts ADD COLUMN last_relay_list_hash TEXT;
+ALTER TABLE accounts ADD COLUMN pending_profile_json TEXT;
+ALTER TABLE accounts ADD COLUMN pending_profile_retry_at INTEGER NOT NULL DEFAULT 0;
 ";
 
 pub struct Store {
@@ -70,6 +75,7 @@ pub struct Account {
     pub next_poll_at: i64,
     pub author_id: Option<String>,
     pub last_relay_list_hash: Option<String>,
+    pub pending_profile_json: Option<String>,
 }
 
 /// A post waiting to be published. The JSON is decoded by the publisher, so one unreadable
@@ -161,7 +167,8 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT last_post_id, last_post_ts, last_profile_hash, last_profile_sync_at,
-                        next_poll_at, author_id, last_relay_list_hash
+                        next_poll_at, author_id, last_relay_list_hash,
+                        pending_profile_json
                  FROM accounts WHERE handle = ?1",
                 [handle],
                 |row| {
@@ -173,6 +180,7 @@ impl Store {
                         next_poll_at: row.get(4)?,
                         author_id: row.get(5)?,
                         last_relay_list_hash: row.get(6)?,
+                        pending_profile_json: row.get(7)?,
                     })
                 },
             )
@@ -311,6 +319,56 @@ impl Store {
                 params![handle, synced_at],
             )
             .with_context(|| format!("Failed to delay the profile sync of @{handle}"))?;
+        Ok(())
+    }
+
+    /// Queue a profile for the next publish run, in place of an older one.
+    pub fn save_pending_profile(&self, profile: &AuthorProfile) -> Result<()> {
+        let handle = &profile.handle;
+        self.ensure_account(handle)?;
+        let json = serde_json::to_string(profile)
+            .with_context(|| format!("Failed to serialize the profile of @{handle}"))?;
+        self.conn
+            .execute(
+                "UPDATE accounts SET pending_profile_json = ?2, pending_profile_retry_at = 0
+                 WHERE handle = ?1",
+                params![handle, json],
+            )
+            .with_context(|| format!("Failed to queue the profile of @{handle}"))?;
+        Ok(())
+    }
+
+    /// Handles of the accounts whose queued profile is due, those that waited longest first.
+    pub fn pending_profiles(&self, now: i64) -> Result<Vec<String>> {
+        self.query(
+            "SELECT handle FROM accounts
+             WHERE pending_profile_json IS NOT NULL AND pending_profile_retry_at <= ?1
+             ORDER BY pending_profile_retry_at, handle",
+            [now],
+            |row| row.get(0),
+        )
+        .context("Failed to load pending profiles")
+    }
+
+    pub fn delay_pending_profile(&self, handle: &str, retry_at: i64) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE accounts SET pending_profile_retry_at = ?2 WHERE handle = ?1",
+                params![handle, retry_at],
+            )
+            .with_context(|| format!("Failed to delay the queued profile of @{handle}"))?;
+        Ok(())
+    }
+
+    /// Take a published profile off the queue, unless another one has replaced it meanwhile.
+    pub fn clear_pending_profile(&self, handle: &str, json: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "UPDATE accounts SET pending_profile_json = NULL
+                 WHERE handle = ?1 AND pending_profile_json = ?2",
+                params![handle, json],
+            )
+            .with_context(|| format!("Failed to clear the queued profile of @{handle}"))?;
         Ok(())
     }
 
@@ -567,6 +625,7 @@ mod tests {
                 next_poll_at: 1900,
                 author_id: None,
                 last_relay_list_hash: None,
+                pending_profile_json: None,
             };
             assert_eq!(store.account("nasa")?, expected);
             let queued = store.pending_posts(50)?;
@@ -586,6 +645,11 @@ mod tests {
         store.upsert_post(&post("3", 300)?, 0)?;
         let author_id = store.account("nasa")?.author_id;
         assert_eq!(author_id.as_deref(), Some("900000001"), "kept by post 3");
+        store.save_pending_profile(&AuthorProfile {
+            handle: "nasa".to_owned(),
+            ..Default::default()
+        })?;
+        assert_eq!(store.pending_profiles(0)?, ["nasa"]);
         Ok(())
     }
 
