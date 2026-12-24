@@ -9,7 +9,7 @@ use crate::nostr::NostrPublisher;
 use crate::source::PostSource;
 use crate::store::{QueuedPost, Store};
 use anyhow::{Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -339,7 +339,7 @@ pub async fn run_daemon(
             result = poll_due(config, store, source, outbox) => result?,
         }
         outbox
-            .publish_pending(store, Utc::now().timestamp(), &stop)
+            .publish_pending(store, Timestamp::now().as_second(), &stop)
             .await?;
         tokio::select! {
             _ = stop.wait_for(|stop| *stop) => break,
@@ -357,7 +357,7 @@ async fn poll_due(
     outbox: &Outbox,
 ) -> Result<()> {
     for handle in &config.accounts {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         if store.account(handle)?.next_poll_at > now {
             continue;
         }

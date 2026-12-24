@@ -5,7 +5,7 @@ use crate::model::MediaItem;
 use crate::store::{CachedMedia, Store};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use chrono::{DateTime, Utc};
+use jiff::{Timestamp, fmt::rfc2822};
 use nostr_sdk::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, Tag};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, RETRY_AFTER};
 use reqwest::{Client, StatusCode};
@@ -227,7 +227,8 @@ impl MediaUploader {
     ) -> Result<String, UploadError> {
         let server = server.trim_end_matches('/');
         // Signed per attempt, so a late retry never carries an expired authorization.
-        let auth = upload_auth(keys, sha256, Utc::now().timestamp()).map_err(UploadError::Fatal)?;
+        let auth =
+            upload_auth(keys, sha256, Timestamp::now().as_second()).map_err(UploadError::Fatal)?;
         let response = self
             .http
             .put(format!("{server}/upload"))
@@ -309,8 +310,9 @@ fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     if let Ok(seconds) = value.parse() {
         return Some(Duration::from_secs(seconds));
     }
-    let date = DateTime::parse_from_rfc2822(value).ok()?;
-    Some((date.to_utc() - Utc::now()).to_std().unwrap_or_default())
+    let date = rfc2822::DateTimeParser::new().parse_timestamp(value).ok()?;
+    let wait = date.duration_since(Timestamp::now());
+    Some(wait.try_into().unwrap_or_default())
 }
 
 /// Guess from the extension, or from `?format=jpg` as used by pbs.twimg.com.

@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 use anyhow::{Context, Result, bail, ensure};
-use chrono::{DateTime, Utc};
 use clap::{Args, Parser, Subcommand};
+use jiff::Timestamp;
 use nostrweet::config::{self, Config};
 use nostrweet::media::MediaUploader;
 use nostrweet::nostr::NostrSdkPublisher;
@@ -130,7 +130,7 @@ async fn run_dry(config: &Config) -> Result<()> {
     ensure_accounts(config)?;
     let source = config.build_source()?;
     let store = Store::snapshot(&config.database)?;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let failed = sync::ingest_all(config, &store, source.as_ref(), now).await?;
     let notes = sync::preview_pending(config, &store, now)?;
     for note in &notes {
@@ -145,7 +145,7 @@ async fn run_dry(config: &Config) -> Result<()> {
 
 async fn run_sync(config: &Config, ingest: bool, publish: bool) -> Result<()> {
     let store = Store::open(&config.database)?;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let source = if ingest {
         ensure_accounts(config)?;
         Some(config.build_source()?)
@@ -207,7 +207,7 @@ async fn run_import(
 ) -> Result<()> {
     let fixture = FixtureSource::load(file, preset)?;
     let store = Store::open(&config.database)?;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let mut inserted = 0;
     for post in &fixture.posts {
         inserted += usize::from(store.upsert_post(post, now)?);
@@ -286,8 +286,8 @@ fn show_status(config: &Config) -> Result<()> {
 
 fn format_time(timestamp: Option<i64>) -> String {
     timestamp
-        .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0))
-        .map_or_else(|| "never".to_owned(), |time| time.to_rfc3339())
+        .and_then(|timestamp| Timestamp::from_second(timestamp).ok())
+        .map_or_else(|| "never".to_owned(), |time| time.to_string())
 }
 
 fn init_config(path: &Path) -> Result<()> {

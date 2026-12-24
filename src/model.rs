@@ -1,7 +1,7 @@
 //! Source-agnostic model shared by every post source.
 
 use anyhow::{Context, Result, ensure};
-use chrono::DateTime;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -93,9 +93,10 @@ pub fn post_url(handle: Option<&str>, id: &str) -> String {
 /// Parse an RFC 3339 timestamp or the legacy `Fri Jan 26 15:44:36 +0000 2024` format.
 pub fn parse_x_timestamp(value: &str) -> Result<i64> {
     let value = value.trim();
-    DateTime::parse_from_rfc3339(value)
-        .or_else(|_| DateTime::parse_from_str(value, "%a %b %d %H:%M:%S %z %Y"))
-        .map(|time| time.timestamp())
+    value
+        .parse::<Timestamp>()
+        .or_else(|_| Timestamp::strptime("%a %b %d %H:%M:%S %z %Y", value))
+        .map(Timestamp::as_second)
         .with_context(|| format!("Unrecognized timestamp: {value:?}"))
 }
 
@@ -128,6 +129,7 @@ mod tests {
             "2024-01-26T15:44:36.000Z",
             "2024-01-26T12:44:36-03:00",
             "Fri Jan 26 15:44:36 +0000 2024",
+            "Fri Jan 26 12:44:36 -0300 2024",
         ] {
             assert_eq!(parse_x_timestamp(value)?, expected, "{value}");
         }

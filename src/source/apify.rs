@@ -4,7 +4,7 @@ use super::{PostSource, Timeline, parse};
 use crate::model::{AuthorProfile, CanonicalPost, TimelineQuery};
 use anyhow::{Context, Result, bail, ensure};
 use async_trait::async_trait;
-use chrono::DateTime;
+use jiff::Timestamp;
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,8 +52,8 @@ impl ApifyPreset {
         // The actors filter by day; the exact cut-off is applied after parsing.
         let since = query
             .since_timestamp
-            .and_then(|since| DateTime::from_timestamp(since, 0))
-            .map(|since| since.format("%Y-%m-%d").to_string());
+            .and_then(|since| Timestamp::from_second(since).ok())
+            .map(|since| since.strftime("%Y-%m-%d").to_string());
         match (self, since) {
             (Self::AutomationLab, Some(since)) => json!({
                 "mode": "user-tweets", "usernames": [handle], "maxResults": limit,
