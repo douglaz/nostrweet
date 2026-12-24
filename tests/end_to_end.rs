@@ -62,6 +62,11 @@ fn accept_upload(request: &Request) -> Response {
     Response::new(200, blob.to_string())
 }
 
+fn profile_fetches(apify: &HttpMock) -> usize {
+    let is_profile = |request: &Request| request.body.windows(8).any(|part| part == b"profiles");
+    apify.requests().iter().filter(|r| is_profile(r)).count()
+}
+
 #[tokio::test]
 async fn mirrors_a_post_and_survives_a_relay_outage() -> Result<()> {
     let images =
@@ -105,11 +110,12 @@ async fn mirrors_a_post_and_survives_a_relay_outage() -> Result<()> {
     assert_eq!(status[0].last_error.as_deref(), Some("relay outage"));
     assert_eq!(publish(&outbox, &store, NOW + 59).await?, report(0, 0));
 
-    // Run 2: the relays are back.
+    // Run 2: the relays are back. The profile waits, because fetching it again costs money.
     relay.set_offline(false);
     let now = NOW + 60;
     ingest_account(&config, &store, source.as_ref(), "nasa", now).await?;
     refresh_profiles(&config, &store, source.as_ref(), &outbox, now).await;
+    assert_eq!(profile_fetches(&apify), 1);
     assert_eq!(publish(&outbox, &store, now).await?, report(1, 0));
 
     // Run 3: nothing is left to do, not even after the overlap returned the post again.
@@ -117,6 +123,8 @@ async fn mirrors_a_post_and_survives_a_relay_outage() -> Result<()> {
     let inserted = ingest_account(&config, &store, source.as_ref(), "nasa", now).await?;
     assert_eq!(inserted, 0);
     refresh_profiles(&config, &store, source.as_ref(), &outbox, now).await;
+    refresh_profiles(&config, &store, source.as_ref(), &outbox, now + 7200).await;
+    assert_eq!(profile_fetches(&apify), 2, "fresh after run 3");
     assert_eq!(publish(&outbox, &store, now).await?, report(0, 0));
 
     let sha256 = hex::encode(Sha256::digest(IMAGE));
@@ -133,7 +141,7 @@ async fn mirrors_a_post_and_survives_a_relay_outage() -> Result<()> {
     );
 
     let profiles = relay.accepted().profiles;
-    assert_eq!(profiles.len(), 1, "fresh and unchanged after run 2");
+    assert_eq!(profiles.len(), 1);
     assert!(profiles[0].1.contains("Exploring"));
     assert_eq!(
         relay.accepted().relay_lists,

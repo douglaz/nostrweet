@@ -268,6 +268,18 @@ impl Store {
         Ok(())
     }
 
+    /// Set when the last profile sync counts as done, without recording a published profile.
+    pub fn backdate_profile_sync(&self, handle: &str, synced_at: i64) -> Result<()> {
+        self.ensure_account(handle)?;
+        self.conn
+            .execute(
+                "UPDATE accounts SET last_profile_sync_at = ?2 WHERE handle = ?1",
+                params![handle, synced_at],
+            )
+            .with_context(|| format!("Failed to delay the profile sync of @{handle}"))?;
+        Ok(())
+    }
+
     /// Unpublished posts that are due, oldest first.
     pub fn pending_posts(&self, now: i64, limit: usize) -> Result<Vec<QueuedPost>> {
         self.query(

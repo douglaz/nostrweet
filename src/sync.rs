@@ -18,6 +18,7 @@ use tracing::{debug, error, info, warn};
 /// Most posts requested at once when catching up with a timeline.
 const MAX_CATCH_UP: usize = 1000;
 const PROFILE_MAX_AGE_SECS: i64 = 24 * 3600;
+const PROFILE_RETRY_SECS: i64 = 3600;
 const PUBLISH_BATCH: usize = 100;
 /// Stop a publish run after this many first attempts fail in a row: the relays are probably
 /// down, and the remaining posts keep their place in the queue. Retries do not count, so a few
@@ -154,7 +155,8 @@ impl Outbox {
         Ok(())
     }
 
-    /// Fetch and publish the profile once a day; each fetch can cost money.
+    /// Fetch and publish the profile once a day, or after an hour if that failed: each fetch can
+    /// cost money, so a failure must not repeat it on every poll.
     async fn refresh_profile(
         &self,
         store: &Store,
@@ -166,17 +168,25 @@ impl Outbox {
         if !is_stale(account.last_profile_sync_at, now) {
             return Ok(());
         }
-        let profile = match source.fetch_profile(handle).await? {
-            Some(profile) => profile,
-            // Without profile data, publish the mirror disclaimer once, and never over a
-            // fuller profile from an earlier source.
-            None if account.last_profile_hash.is_some() => return Ok(()),
-            None => AuthorProfile {
-                handle: handle.to_owned(),
-                ..Default::default()
-            },
-        };
-        self.sync_profile(store, &profile, now).await
+        let result = async {
+            let profile = match source.fetch_profile(handle).await? {
+                Some(profile) => profile,
+                // Without profile data, publish the mirror disclaimer once, and never over a
+                // fuller profile from an earlier source.
+                None if account.last_profile_hash.is_some() => return Ok(()),
+                None => AuthorProfile {
+                    handle: handle.to_owned(),
+                    ..Default::default()
+                },
+            };
+            self.sync_profile(store, &profile, now).await
+        }
+        .await;
+        if result.is_err() {
+            let synced_at = now - PROFILE_MAX_AGE_SECS + PROFILE_RETRY_SECS;
+            store.backdate_profile_sync(handle, synced_at)?;
+        }
+        result
     }
 }
 
