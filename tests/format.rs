@@ -61,11 +61,9 @@ fn post_with_links_and_media() {
         link("https://t.co/b", "https://x.com/NASA/status/10/photo/1"),
     ];
     post.media = vec![media("https://pbs.twimg.com/1.jpg")];
-    let note = format_note(
-        &post,
-        &[published("https://cdn.example/1.jpg")],
-        &KnownAccounts::new(),
-    );
+    // Identical files behind two source URLs end up at one Blossom URL.
+    let media = published("https://cdn.example/1.jpg");
+    let note = format_note(&post, &[media.clone(), media], &KnownAccounts::new());
     assert_eq!(
         note.content,
         "Q&A 🚀 https://nasa.gov/?x=2&lt=1 then\n\n\

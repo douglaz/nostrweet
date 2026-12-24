@@ -46,12 +46,18 @@ pub fn format_note(post: &CanonicalPost, media: &[PublishedMedia], known: &Known
         }
     };
     let text = sections.join("\n");
-    let mut media_urls: Vec<&str> = Vec::new();
+    // Identical files re-hosted from different source URLs share one URL.
+    let mut unique_media: Vec<&PublishedMedia> = Vec::new();
     for item in media {
-        if !has_word(&text, &item.url) && !media_urls.contains(&item.url.as_str()) {
-            media_urls.push(&item.url);
+        if !unique_media.iter().any(|known| known.url == item.url) {
+            unique_media.push(item);
         }
     }
+    let media_urls: Vec<&str> = unique_media
+        .iter()
+        .map(|item| item.url.as_str())
+        .filter(|url| !has_word(&text, url))
+        .collect();
     sections.push(media_urls.join("\n"));
     if !has_word(&text, &post.url) {
         sections.push(post.url.clone());
@@ -68,7 +74,7 @@ pub fn format_note(post: &CanonicalPost, media: &[PublishedMedia], known: &Known
 
     let mut tags = vec![Tag::custom("r", [post.url.as_str()])];
     tags.extend(mentioned.into_iter().map(Tag::public_key));
-    tags.extend(media.iter().map(imeta_tag));
+    tags.extend(unique_media.into_iter().map(imeta_tag));
     tags.push(Tag::custom("client", ["nostrweet"]));
     Note {
         content,
