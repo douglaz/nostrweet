@@ -8,6 +8,7 @@ use nostrweet::format::{KnownAccounts, format_note};
 use nostrweet::model::{CanonicalPost, MediaItem, PostReference, ReferencedPost, TimelineQuery};
 use nostrweet::source::PostSource;
 use nostrweet::source::apify::{ApifyPreset, ApifySource};
+use nostrweet::source::fixture::FixtureSource;
 use serde_json::{Value, json};
 
 fn parse(preset: ApifyPreset, json: &str) -> Result<Vec<CanonicalPost>> {
@@ -148,6 +149,34 @@ fn danek_payload() -> Result<()> {
             ),
         ]
     );
+    Ok(())
+}
+
+/// Exports mix posts and profiles, and a post without text looks much like a profile.
+#[test]
+fn an_import_keeps_media_only_posts() -> Result<()> {
+    let image = "https://pbs.twimg.com/media/A1.jpg";
+    let media = json!({ "media": [{ "media_url_https": image }] });
+    let mut items = vec![json!({ "id": "9", "username": "NASA", "name": "NASA",
+                                 "created_at": "2008-01-10T12:00:00Z" })];
+    for (id, key) in [
+        ("1", "extended_entities"),
+        ("2", "extendedEntities"),
+        ("3", "entities"),
+    ] {
+        items.push(json!({ "id": id, "username": "NASA", "name": "NASA",
+                           "created_at": "2026-01-10T12:00:00Z", key: media }));
+    }
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("export.json");
+    std::fs::write(&path, Value::from(items).to_string())?;
+    let imported = FixtureSource::load(&path, Some(ApifyPreset::AutomationLab))?;
+    assert_eq!(imported.profiles.len(), 1);
+    let ids: Vec<_> = imported.posts.iter().map(|post| &*post.id).collect();
+    assert_eq!(ids, ["1", "2", "3"]);
+    for post in &imported.posts {
+        assert_eq!(urls(&post.media), [image]);
+    }
     Ok(())
 }
 

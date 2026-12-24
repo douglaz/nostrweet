@@ -144,10 +144,13 @@ pub fn profile(item: &Value) -> Option<AuthorProfile> {
         "tweetId",
         "media",
         "mediaUrls",
+        "extendedEntities",
+        "extended_entities",
         "author",
     ]
     .iter()
-    .any(|key| item.get(key).is_some());
+    .any(|key| item.get(key).is_some())
+        || item.pointer("/entities/media").is_some();
     if is_post || status_url_parts(item).is_some() {
         return None;
     }
@@ -412,6 +415,12 @@ mod tests {
                     "media": media }),
             json!({ "id": "1", "createdAt": date, "username": "NASA", "name": "NASA",
                     "url": "https://x.com/NASA/status/1" }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "extended_entities": { "media": media } }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "extendedEntities": { "media": media } }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "entities": { "media": media } }),
         ] {
             assert_eq!(profile(&item), None, "{item}");
             assert_eq!(post("test", &item, None)?.id, "1");
