@@ -26,3 +26,9 @@ Thumbs.db
 *.local.*
 
 result
+
+# Local configuration and data
+/nostrweet.toml
+*.db
+*.db-shm
+*.db-wal

@@ -1,0 +1,303 @@
+#![forbid(unsafe_code)]
+
+use anyhow::{Context, Result, bail, ensure};
+use chrono::{DateTime, Utc};
+use clap::{Args, Parser, Subcommand};
+use nostrweet::config::{self, Config};
+use nostrweet::media::MediaUploader;
+use nostrweet::nostr::NostrSdkPublisher;
+use nostrweet::source::apify::ApifyPreset;
+use nostrweet::source::fixture::FixtureSource;
+use nostrweet::store::Store;
+use nostrweet::sync::{self, Outbox, PublishReport};
+use std::fs::OpenOptions;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
+use tracing::info;
+use tracing_subscriber::EnvFilter;
+
+/// Mirror X (Twitter) posts, media and profiles to Nostr relays.
+///
+/// Secrets are read from APIFY_TOKEN and NOSTRWEET_MNEMONIC, never from flags.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args)]
+struct ConfigArg {
+    /// Configuration file
+    #[arg(long, default_value = "nostrweet.toml")]
+    config: PathBuf,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Fetch new posts and publish everything that is queued, once
+    Sync {
+        #[command(flatten)]
+        config: ConfigArg,
+        /// Fetch and print the notes, but store and publish nothing
+        #[arg(long, conflicts_with_all = ["ingest_only", "publish_only"])]
+        dry_run: bool,
+        /// Only fetch posts into the queue
+        #[arg(long, conflicts_with = "publish_only")]
+        ingest_only: bool,
+        /// Only publish queued posts
+        #[arg(long)]
+        publish_only: bool,
+    },
+    /// Keep mirroring until interrupted
+    Daemon {
+        #[command(flatten)]
+        config: ConfigArg,
+    },
+    /// Queue posts from a local JSON file
+    Import {
+        file: PathBuf,
+        #[command(flatten)]
+        config: ConfigArg,
+        /// The file is an Apify dataset export of this actor instead of canonical JSON
+        #[arg(long)]
+        preset: Option<ApifyPreset>,
+        /// Publish the queue and any profiles in the file afterwards
+        #[arg(long)]
+        publish: bool,
+    },
+    /// Show cursors, queue counts and errors per account
+    Status {
+        #[command(flatten)]
+        config: ConfigArg,
+    },
+    /// Make every failed post due for the next publish run
+    RetryFailed {
+        #[command(flatten)]
+        config: ConfigArg,
+    },
+    /// Write a commented example configuration
+    InitConfig {
+        #[command(flatten)]
+        config: ConfigArg,
+    },
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(std::io::stderr().is_terminal())
+        .init();
+
+    match Cli::parse().command {
+        Command::Sync {
+            config,
+            dry_run,
+            ingest_only,
+            publish_only,
+        } => {
+            let config = Config::load(&config.config)?;
+            if dry_run {
+                run_dry(&config).await
+            } else {
+                run_sync(&config, !publish_only, !ingest_only).await
+            }
+        }
+        Command::Daemon { config } => run_daemon(&Config::load(&config.config)?).await,
+        Command::Import {
+            file,
+            config,
+            preset,
+            publish,
+        } => run_import(&Config::load(&config.config)?, &file, preset, publish).await,
+        Command::Status { config } => show_status(&Config::load(&config.config)?),
+        Command::RetryFailed { config } => {
+            let config = Config::load(&config.config)?;
+            let count = Store::open(&config.database)?.retry_failed()?;
+            println!("{count} failed posts are due for retry");
+            Ok(())
+        }
+        Command::InitConfig { config } => init_config(&config.config),
+    }
+}
+
+async fn run_dry(config: &Config) -> Result<()> {
+    ensure_accounts(config)?;
+    let source = config.build_source()?;
+    let store = Store::snapshot(&config.database)?;
+    let now = Utc::now().timestamp();
+    let failed = sync::ingest_all(config, &store, source.as_ref(), now).await?;
+    let notes = sync::preview_pending(config, &store, now)?;
+    for note in &notes {
+        let created_at = format_time(Some(note.created_at));
+        let content = &note.content;
+        println!("--- {created_at}\n{content}\n");
+    }
+    println!("{count} notes would be published", count = notes.len());
+    ensure!(failed == 0, "{failed} accounts could not be fetched");
+    Ok(())
+}
+
+async fn run_sync(config: &Config, ingest: bool, publish: bool) -> Result<()> {
+    let store = Store::open(&config.database)?;
+    let now = Utc::now().timestamp();
+    let source = if ingest {
+        ensure_accounts(config)?;
+        Some(config.build_source()?)
+    } else {
+        None
+    };
+    // Connect first: a bad mnemonic should not cost an Apify run.
+    let outbox = if publish {
+        Some(connect_outbox(config).await?)
+    } else {
+        None
+    };
+    let mut failed_accounts = 0;
+    if let Some(source) = &source {
+        failed_accounts = sync::ingest_all(config, &store, source.as_ref(), now).await?;
+    }
+    let mut report = PublishReport::default();
+    if let Some(outbox) = &outbox {
+        if let Some(source) = &source {
+            sync::refresh_profiles(config, &store, source.as_ref(), outbox, now).await;
+        }
+        report = publish_queue(outbox, &store, now).await?;
+    }
+    let failed_posts = report.failed;
+    ensure!(
+        failed_accounts == 0 && failed_posts == 0,
+        "{failed_accounts} accounts could not be fetched and {failed_posts} posts could not be \
+         published; they will be retried"
+    );
+    Ok(())
+}
+
+async fn run_daemon(config: &Config) -> Result<()> {
+    ensure_accounts(config)?;
+    let store = Store::open(&config.database)?;
+    let source = config.build_source()?;
+    let outbox = connect_outbox(config).await?;
+    let (stop_sender, stop) = watch::channel(false);
+    let mut interrupt = signal(SignalKind::interrupt()).context("Failed to listen for SIGINT")?;
+    let mut terminate = signal(SignalKind::terminate()).context("Failed to listen for SIGTERM")?;
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        info!("Shutting down");
+        stop_sender.send_replace(true);
+    });
+    let count = config.accounts.len();
+    info!("Mirroring {count} accounts");
+    sync::run_daemon(config, &store, source.as_ref(), &outbox, stop).await
+}
+
+async fn run_import(
+    config: &Config,
+    file: &Path,
+    preset: Option<ApifyPreset>,
+    publish: bool,
+) -> Result<()> {
+    let fixture = FixtureSource::load(file, preset)?;
+    let store = Store::open(&config.database)?;
+    let now = Utc::now().timestamp();
+    let mut inserted = 0;
+    for post in &fixture.posts {
+        inserted += usize::from(store.upsert_post(post, now)?);
+    }
+    let total = fixture.posts.len();
+    println!("Queued {inserted} new posts out of {total}");
+    if !publish {
+        return Ok(());
+    }
+    let outbox = connect_outbox(config).await?;
+    for profile in &fixture.profiles {
+        outbox.sync_profile(&store, profile, now).await?;
+    }
+    let failed = publish_queue(&outbox, &store, now).await?.failed;
+    ensure!(
+        failed == 0,
+        "{failed} posts could not be published; they will be retried"
+    );
+    Ok(())
+}
+
+async fn connect_outbox(config: &Config) -> Result<Outbox> {
+    let media = &config.media;
+    let max_bytes = u64::from(media.max_size_mb) * 1024 * 1024;
+    let uploader = MediaUploader::new(&media.blossom_servers, media.require_blossom, max_bytes)?;
+    config.mnemonic()?;
+    let publisher = NostrSdkPublisher::connect(&config.relays).await?;
+    Outbox::new(config, Box::new(publisher), uploader)
+}
+
+async fn publish_queue(outbox: &Outbox, store: &Store, now: i64) -> Result<PublishReport> {
+    let (_stop_sender, stop) = watch::channel(false);
+    let report = outbox.publish_pending(store, now, &stop).await?;
+    let PublishReport { published, failed } = &report;
+    println!("Published {published} posts, {failed} failed");
+    Ok(report)
+}
+
+fn ensure_accounts(config: &Config) -> Result<()> {
+    ensure!(!config.accounts.is_empty(), "No accounts configured");
+    Ok(())
+}
+
+fn show_status(config: &Config) -> Result<()> {
+    if !config.database.exists() {
+        bail!(
+            "No database at {path} yet; run `nostrweet sync` first",
+            path = config.database.display()
+        );
+    }
+    for account in Store::open(&config.database)?.status_summary()? {
+        let handle = &account.handle;
+        let last_post = account.last_post_id.as_deref().unwrap_or("none");
+        println!("@{handle}");
+        println!(
+            "  last post  {last_post} ({time})",
+            time = format_time(account.last_post_ts)
+        );
+        println!(
+            "  last poll  {time} ({failures} failures in a row)",
+            time = format_time(account.last_poll_at),
+            failures = account.consecutive_failures
+        );
+        println!(
+            "  posts      {pending} pending, {published} published, {failed} failed",
+            pending = account.pending,
+            published = account.published,
+            failed = account.failed
+        );
+        if let Some(error) = &account.last_error {
+            println!("  last error {error}");
+        }
+    }
+    Ok(())
+}
+
+fn format_time(timestamp: Option<i64>) -> String {
+    timestamp
+        .and_then(|timestamp| DateTime::from_timestamp(timestamp, 0))
+        .map_or_else(|| "never".to_owned(), |time| time.to_rfc3339())
+}
+
+fn init_config(path: &Path) -> Result<()> {
+    // `create_new` refuses to overwrite an existing configuration.
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(config::EXAMPLE.as_bytes()))
+        .with_context(|| format!("Failed to create {path}", path = path.display()))?;
+    println!("Wrote {path}", path = path.display());
+    Ok(())
+}
