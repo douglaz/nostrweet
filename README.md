@@ -13,7 +13,7 @@ its posts, media and profile published to the relays you choose.
 ## Quick start
 
 ```bash
-cargo install --path .        # needs Rust 1.88 or newer; or: nix build
+cargo install --path .        # needs Rust 1.89 or newer; or: nix build
 
 nostrweet init-config         # writes nostrweet.toml; set your accounts and relays
 export APIFY_TOKEN="..."
