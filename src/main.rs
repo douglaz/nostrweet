@@ -4,7 +4,9 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
 use nostrweet::config::{self, Config};
+use nostrweet::format::Note;
 use nostrweet::media::MediaUploader;
+use nostrweet::model::{AuthorProfile, CanonicalPost, parse_post_id};
 use nostrweet::nostr::NostrSdkPublisher;
 use nostrweet::source::apify::ApifyPreset;
 use nostrweet::source::fixture::FixtureSource;
@@ -56,7 +58,7 @@ enum Command {
         #[command(flatten)]
         config: ConfigArg,
     },
-    /// Queue posts from a local JSON file
+    /// Queue posts and profiles from a local JSON file
     Import {
         file: PathBuf,
         #[command(flatten)]
@@ -64,9 +66,25 @@ enum Command {
         /// The file is an Apify dataset export of this actor instead of canonical JSON
         #[arg(long)]
         preset: Option<ApifyPreset>,
-        /// Publish the queue and any profiles in the file afterwards
+        /// Publish the queue afterwards
         #[arg(long)]
         publish: bool,
+    },
+    /// Queue a single post and its author's profile, fetched for free from FxTwitter
+    Fetch {
+        /// URL or numeric id of the post
+        post: String,
+        #[command(flatten)]
+        config: ConfigArg,
+        /// Fetch the whole thread around the post
+        #[arg(long)]
+        thread: bool,
+        /// Publish the queue afterwards
+        #[arg(long)]
+        publish: bool,
+        /// Print the notes, but store and publish nothing
+        #[arg(long, conflicts_with = "publish")]
+        dry_run: bool,
     },
     /// Show cursors, queue counts and errors per account
     Status {
@@ -115,6 +133,22 @@ async fn main() -> Result<()> {
             preset,
             publish,
         } => run_import(&Config::load(&config.config)?, &file, preset, publish).await,
+        Command::Fetch {
+            post,
+            config,
+            thread,
+            publish,
+            dry_run,
+        } => {
+            run_fetch(
+                &Config::load(&config.config)?,
+                &post,
+                thread,
+                publish,
+                dry_run,
+            )
+            .await
+        }
         Command::Status { config } => show_status(&Config::load(&config.config)?),
         Command::RetryFailed { config } => {
             let config = Config::load(&config.config)?;
@@ -132,15 +166,18 @@ async fn run_dry(config: &Config) -> Result<()> {
     let store = Store::snapshot(&config.database)?;
     let now = Timestamp::now().as_second();
     let failed = sync::ingest_all(config, &store, source.as_ref(), now).await?;
-    let notes = sync::preview_pending(config, &store, now)?;
-    for note in &notes {
+    print_notes(&sync::preview_pending(config, &store, now)?);
+    ensure!(failed == 0, "{failed} accounts could not be fetched");
+    Ok(())
+}
+
+fn print_notes(notes: &[Note]) {
+    for note in notes {
         let created_at = format_time(Some(note.created_at));
         let content = &note.content;
         println!("--- {created_at}\n{content}\n");
     }
     println!("{count} notes would be published", count = notes.len());
-    ensure!(failed == 0, "{failed} accounts could not be fetched");
-    Ok(())
 }
 
 async fn run_sync(config: &Config, ingest: bool, publish: bool) -> Result<()> {
@@ -165,9 +202,11 @@ async fn run_sync(config: &Config, ingest: bool, publish: bool) -> Result<()> {
     let mut report = PublishReport::default();
     if let Some(outbox) = &outbox {
         if let Some(source) = &source {
+            // Polling can take minutes.
+            let now = Timestamp::now().as_second();
             sync::refresh_profiles(config, &store, source.as_ref(), outbox, now).await;
         }
-        report = publish_queue(outbox, &store, now).await?;
+        report = publish_queue(outbox, &store).await?;
     }
     let failed_posts = report.failed;
     ensure!(
@@ -205,23 +244,61 @@ async fn run_import(
     preset: Option<ApifyPreset>,
     publish: bool,
 ) -> Result<()> {
-    let fixture = FixtureSource::load(file, preset)?;
+    let FixtureSource { posts, profiles } = FixtureSource::load(file, preset)?;
+    queue_posts(config, &posts, &profiles, publish).await
+}
+
+async fn run_fetch(
+    config: &Config,
+    post: &str,
+    thread: bool,
+    publish: bool,
+    dry_run: bool,
+) -> Result<()> {
+    let id = parse_post_id(post)?;
+    let client = config.fxtwitter_client()?;
+    let fetched = if thread {
+        client.fetch_thread(&id).await?
+    } else {
+        vec![client.fetch_status(&id).await?]
+    };
+    let (posts, authors): (Vec<_>, Vec<_>) = fetched.into_iter().unzip();
+    if dry_run {
+        let store = Store::open_in_memory()?;
+        let now = Timestamp::now().as_second();
+        for post in &posts {
+            store.upsert_post(post, now)?;
+        }
+        print_notes(&sync::preview_pending(config, &store, now)?);
+        return Ok(());
+    }
+    let profiles: Vec<_> = authors.into_iter().flatten().collect();
+    queue_posts(config, &posts, &profiles, publish).await
+}
+
+/// Queue posts and profiles, then publish the whole queue if asked to.
+async fn queue_posts(
+    config: &Config,
+    posts: &[CanonicalPost],
+    profiles: &[AuthorProfile],
+    publish: bool,
+) -> Result<()> {
     let store = Store::open(&config.database)?;
     let now = Timestamp::now().as_second();
     let mut inserted = 0;
-    for post in &fixture.posts {
+    for post in posts {
         inserted += usize::from(store.upsert_post(post, now)?);
     }
-    let total = fixture.posts.len();
+    for profile in profiles {
+        store.save_pending_profile(profile)?;
+    }
+    let total = posts.len();
     println!("Queued {inserted} new posts out of {total}");
     if !publish {
         return Ok(());
     }
     let outbox = connect_outbox(config).await?;
-    for profile in &fixture.profiles {
-        outbox.sync_profile(&store, profile, now).await?;
-    }
-    let failed = publish_queue(&outbox, &store, now).await?.failed;
+    let failed = publish_queue(&outbox, &store).await?.failed;
     ensure!(
         failed == 0,
         "{failed} posts could not be published; they will be retried"
@@ -238,7 +315,8 @@ async fn connect_outbox(config: &Config) -> Result<Outbox> {
     Outbox::new(config, Box::new(publisher), uploader)
 }
 
-async fn publish_queue(outbox: &Outbox, store: &Store, now: i64) -> Result<PublishReport> {
+async fn publish_queue(outbox: &Outbox, store: &Store) -> Result<PublishReport> {
+    let now = Timestamp::now().as_second();
     let (_stop_sender, stop) = watch::channel(false);
     let report = outbox.publish_pending(store, now, &stop).await?;
     let PublishReport { published, failed } = &report;

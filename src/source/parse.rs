@@ -5,7 +5,7 @@
 
 use crate::model::{
     AuthorProfile, CanonicalPost, ExpandedLink, MediaItem, PostReference, ReferencedPost,
-    normalize_handle, parse_x_timestamp, post_url,
+    is_numeric_id, normalize_handle, parse_x_timestamp, post_url,
 };
 use anyhow::{Context, Result};
 use serde_json::Value;
@@ -22,18 +22,25 @@ const HANDLE: &[&str] = &[
     "/screen_name",
 ];
 
+pub fn posts(source: &str, items: &[Value], handle: Option<&str>) -> Result<Vec<CanonicalPost>> {
+    // Some actors return a marker item instead of an empty dataset.
+    let is_marker = |item: &&Value| item["noResults"] == true;
+    let items = items.iter().filter(|item| !is_marker(item));
+    usable(source, items, |item| post(source, item, handle))
+}
+
 /// Parse every item, dropping bad ones with a warning. Fails only if nothing was usable,
 /// which means the format changed.
-pub fn posts(source: &str, items: &[Value], handle: Option<&str>) -> Result<Vec<CanonicalPost>> {
-    let mut posts = Vec::with_capacity(items.len());
+pub fn usable<'a, T>(
+    source: &str,
+    items: impl IntoIterator<Item = &'a Value>,
+    parse: impl Fn(&Value) -> Result<T>,
+) -> Result<Vec<T>> {
+    let mut usable = Vec::new();
     let mut first_error = None;
     for item in items {
-        // Some actors return a marker item instead of an empty dataset.
-        if item.get("noResults").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        match post(source, item, handle) {
-            Ok(post) => posts.push(post),
+        match parse(item) {
+            Ok(parsed) => usable.push(parsed),
             Err(error) => {
                 warn!("Skipping an unparseable item from {source}: {error:#}");
                 first_error.get_or_insert(error);
@@ -41,10 +48,10 @@ pub fn posts(source: &str, items: &[Value], handle: Option<&str>) -> Result<Vec<
         }
     }
     match first_error {
-        Some(error) if posts.is_empty() => {
+        Some(error) if usable.is_empty() => {
             Err(error.context(format!("No item from {source} could be parsed")))
         }
-        _ => Ok(posts),
+        _ => Ok(usable),
     }
 }
 
@@ -114,6 +121,7 @@ fn post(source: &str, item: &Value, fallback_handle: Option<&str>) -> Result<Can
         source: source.to_owned(),
         author_handle,
         author_name: string(item, &["/author/name", "/user/name", "/authorName"]),
+        author_id: author_id(item),
         created_at,
         text,
         links,
@@ -126,10 +134,24 @@ fn post(source: &str, item: &Value, fallback_handle: Option<&str>) -> Result<Can
 
 /// Parse a profile item; `None` if it does not look like one.
 pub fn profile(item: &Value) -> Option<AuthorProfile> {
-    let is_post = ["text", "fullText", "full_text"]
-        .iter()
-        .any(|key| item.get(key).is_some());
-    if is_post {
+    // Media-only posts can come without a text. A creation date alone says nothing: accounts
+    // have one too.
+    let is_post = [
+        "text",
+        "fullText",
+        "full_text",
+        "tweet_id",
+        "tweetId",
+        "media",
+        "mediaUrls",
+        "extendedEntities",
+        "extended_entities",
+        "author",
+    ]
+    .iter()
+    .any(|key| item.get(key).is_some())
+        || item.pointer("/entities/media").is_some();
+    if is_post || status_url_parts(item).is_some() {
         return None;
     }
     let profile = AuthorProfile {
@@ -148,7 +170,7 @@ pub fn profile(item: &Value) -> Option<AuthorProfile> {
 }
 
 /// First non-empty string (or number) under any of the JSON pointers.
-fn string(value: &Value, pointers: &[&str]) -> Option<String> {
+pub fn string(value: &Value, pointers: &[&str]) -> Option<String> {
     pointers
         .iter()
         .find_map(|pointer| match value.pointer(pointer)? {
@@ -166,7 +188,7 @@ fn object<'a>(value: &'a Value, pointers: &[&str]) -> Option<&'a Value> {
 }
 
 /// Elements of every array found under the pointers.
-fn elements<'a>(value: &'a Value, pointers: &'a [&str]) -> impl Iterator<Item = &'a Value> {
+pub fn elements<'a>(value: &'a Value, pointers: &'a [&str]) -> impl Iterator<Item = &'a Value> {
     pointers
         .iter()
         .filter_map(|pointer| value.pointer(pointer)?.as_array())
@@ -179,16 +201,29 @@ fn text(item: &Value) -> String {
 
 /// The id field, or the one in the post's URL. String fields come first because numeric ids
 /// can have been rounded by JavaScript.
-fn post_id(item: &Value) -> Option<String> {
+pub fn post_id(item: &Value) -> Option<String> {
     string(item, &["/id_str", "/tweet_id", "/tweetId", "/id"])
         .or_else(|| Some(status_url_parts(item)?.1))
-        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        .filter(|id| is_numeric_id(id))
 }
 
 fn author_handle(item: &Value) -> Option<String> {
     string(item, HANDLE)
         .or_else(|| Some(status_url_parts(item)?.0))
         .and_then(|handle| normalize_handle(&handle).ok())
+}
+
+pub fn author_id(item: &Value) -> Option<String> {
+    string(
+        item,
+        &[
+            "/author/rest_id",
+            "/author/id_str",
+            "/author/id",
+            "/user/id_str",
+        ],
+    )
+    .filter(|id| is_numeric_id(id))
 }
 
 /// `(handle, id)` from `https://x.com/<handle>/status/<id>`.
@@ -362,4 +397,38 @@ fn media_item(value: &Value) -> Option<MediaItem> {
         url,
         mime_type: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_post_without_text_is_not_a_profile() -> Result<()> {
+        let date = "Sat Jan 10 12:00:00 +0000 2026";
+        let media = json!([{ "media_url_https": "https://pbs.twimg.com/media/A1.jpg" }]);
+        for item in [
+            json!({ "tweet_id": "1", "created_at": date, "screen_name": "NASA", "name": "NASA",
+                    "media": media }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "media": media }),
+            json!({ "id": "1", "createdAt": date, "username": "NASA", "name": "NASA",
+                    "url": "https://x.com/NASA/status/1" }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "extended_entities": { "media": media } }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "extendedEntities": { "media": media } }),
+            json!({ "id": "1", "created_at": date, "username": "NASA", "name": "NASA",
+                    "entities": { "media": media } }),
+        ] {
+            assert_eq!(profile(&item), None, "{item}");
+            assert_eq!(post("test", &item, None)?.id, "1");
+        }
+        // Accounts have an id, a creation date and a URL as well.
+        let account = json!({ "id": "1", "created_at": date, "screen_name": "NASA",
+                              "name": "NASA", "url": "https://x.com/NASA" });
+        assert!(profile(&account).is_some());
+        Ok(())
+    }
 }

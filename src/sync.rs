@@ -7,30 +7,40 @@ use crate::media::MediaUploader;
 use crate::model::{AuthorProfile, CanonicalPost, MediaItem, TimelineQuery};
 use crate::nostr::NostrPublisher;
 use crate::source::PostSource;
-use crate::store::{QueuedPost, Store};
+use crate::source::fxtwitter::FxTwitterClient;
+use crate::store::{Account, QueuedPost, Store};
 use anyhow::{Context, Result};
 use jiff::Timestamp;
 use nostr_sdk::prelude::Keys;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tracing::{debug, error, info, warn};
 
 /// Most posts requested at once when catching up with a timeline.
 const MAX_CATCH_UP: usize = 1000;
 const PROFILE_MAX_AGE_SECS: i64 = 24 * 3600;
 const PROFILE_RETRY_SECS: i64 = 3600;
-const PUBLISH_BATCH: usize = 100;
 /// Stop a publish run after this many first attempts fail in a row: the relays are probably
 /// down, and the remaining posts keep their place in the queue. Retries do not count, so a few
 /// posts that can never be published do not block the ones behind them.
 const MAX_FAILED_FIRST_ATTEMPTS: usize = 3;
+/// Leave the other retries for a later run after this many failed, but still try new posts.
+const MAX_FAILED_RETRIES: usize = 10;
+/// Leave the other queued profiles for a later run after this many failed: posts come after them.
+const MAX_FAILED_PROFILES: usize = 3;
+/// Stop a publish run after this many failures of any kind: each can take many seconds, and the
+/// daemon has to get back to polling.
+const MAX_FAILURES: usize = 20;
 const DAEMON_TICK: Duration = Duration::from_secs(15);
 
 /// Everything needed to turn a queued post into a published note.
 pub struct Outbox {
     publisher: Box<dyn NostrPublisher>,
     media: MediaUploader,
+    /// Where to look for profiles that the source does not have.
+    profiles: Option<FxTwitterClient>,
     mnemonic: Mnemonic,
     known: KnownAccounts,
     relays: Vec<String>,
@@ -42,6 +52,26 @@ pub struct PublishReport {
     pub failed: usize,
 }
 
+/// Time since a given start. Failures are recorded with the time they happened: a slow one would
+/// otherwise use up its own backoff.
+struct Clock {
+    start: i64,
+    started: Instant,
+}
+
+impl Clock {
+    fn start(now: i64) -> Self {
+        Self {
+            start: now,
+            started: Instant::now(),
+        }
+    }
+
+    fn now(&self) -> i64 {
+        self.start + i64::try_from(self.started.elapsed().as_secs()).unwrap_or(0)
+    }
+}
+
 impl Outbox {
     pub fn new(
         config: &Config,
@@ -49,57 +79,96 @@ impl Outbox {
         media: MediaUploader,
     ) -> Result<Self> {
         let mnemonic = config.mnemonic()?;
+        let profiles = config.fxtwitter.enabled.then(|| config.fxtwitter_client());
         Ok(Self {
             publisher,
             media,
+            profiles: profiles.transpose()?,
             known: known_accounts(config, &mnemonic)?,
             mnemonic,
             relays: config.relays.clone(),
         })
     }
 
-    /// Publish every due post, oldest first, until the queue is empty, `stop` turns true or
-    /// publishing keeps failing.
+    /// Publish the queued profiles, then every due post until none is left, `stop` turns true or
+    /// publishing keeps failing. The report counts posts only.
     pub async fn publish_pending(
         &self,
         store: &Store,
         now: i64,
         stop: &watch::Receiver<bool>,
     ) -> Result<PublishReport> {
+        let clock = Clock::start(now);
+        self.publish_pending_profiles(store, now, &clock, stop)
+            .await?;
         let mut report = PublishReport::default();
         let mut failed_first_attempts = 0;
-        loop {
-            // Handled posts are published or due later than `now`, so batches never repeat.
-            let batch = store.pending_posts(now, PUBLISH_BATCH)?;
-            if batch.is_empty() {
-                return Ok(report);
+        let mut failed_retries = 0;
+        for queued in store.pending_posts(now)? {
+            if *stop.borrow() {
+                break;
             }
-            for queued in batch {
-                if *stop.borrow() {
-                    return Ok(report);
+            let is_retry = queued.attempts > 0;
+            if is_retry && failed_retries >= MAX_FAILED_RETRIES {
+                continue;
+            }
+            let post_id = &queued.post_id;
+            match self.publish_post(store, &queued, now).await {
+                Ok(event_id) => {
+                    store.mark_published(post_id, &event_id, clock.now())?;
+                    info!("Published post {post_id} as {event_id}");
+                    report.published += 1;
+                    failed_first_attempts = 0;
                 }
-                let post_id = &queued.post_id;
-                match self.publish_post(store, &queued, now).await {
-                    Ok(event_id) => {
-                        store.mark_published(post_id, &event_id, now)?;
-                        info!("Published post {post_id} as {event_id}");
-                        report.published += 1;
-                        failed_first_attempts = 0;
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    warn!("Failed to publish post {post_id}, will retry: {error}");
+                    store.mark_failed(post_id, &error, clock.now())?;
+                    report.failed += 1;
+                    if is_retry {
+                        failed_retries += 1;
+                    } else {
+                        failed_first_attempts += 1;
                     }
-                    Err(error) => {
-                        let error = format!("{error:#}");
-                        warn!("Failed to publish post {post_id}, will retry: {error}");
-                        store.mark_failed(post_id, &error, now)?;
-                        report.failed += 1;
-                        failed_first_attempts += usize::from(queued.attempts == 0);
-                        if failed_first_attempts >= MAX_FAILED_FIRST_ATTEMPTS {
-                            warn!("Publishing keeps failing; leaving the rest queued");
-                            return Ok(report);
-                        }
+                    if failed_first_attempts >= MAX_FAILED_FIRST_ATTEMPTS
+                        || report.failed >= MAX_FAILURES
+                    {
+                        warn!("Publishing keeps failing; leaving the rest queued");
+                        break;
                     }
                 }
             }
         }
+        Ok(report)
+    }
+
+    /// A profile that cannot be published stays queued and never holds up the posts.
+    async fn publish_pending_profiles(
+        &self,
+        store: &Store,
+        now: i64,
+        clock: &Clock,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<()> {
+        let mut failed = 0;
+        for handle in store.pending_profiles(now)? {
+            if *stop.borrow() || failed >= MAX_FAILED_PROFILES {
+                break;
+            }
+            let result = async {
+                match queued_profile(&store.account(&handle)?)? {
+                    Some(profile) => self.sync_profile(store, &profile, now).await,
+                    None => Ok(()),
+                }
+            }
+            .await;
+            if let Err(error) = result {
+                warn!("Failed to publish the queued profile of @{handle}, will retry: {error:#}");
+                store.delay_pending_profile(&handle, clock.now() + PROFILE_RETRY_SECS)?;
+                failed += 1;
+            }
+        }
+        Ok(())
     }
 
     async fn publish_post(&self, store: &Store, queued: &QueuedPost, now: i64) -> Result<String> {
@@ -139,39 +208,52 @@ impl Outbox {
         Ok(media)
     }
 
-    /// Publish the profile and relay list if they changed or were last sent over a day ago.
-    pub async fn sync_profile(
-        &self,
-        store: &Store,
-        profile: &AuthorProfile,
-        now: i64,
-    ) -> Result<()> {
-        let handle = &profile.handle;
-        let metadata = format_profile(profile);
+    /// Publish the relay list if it changed, or regardless when `resend` is set.
+    async fn sync_relay_list(&self, store: &Store, handle: &str, resend: bool) -> Result<()> {
         let relays = &self.relays;
-        let hash = hex::encode(Sha256::digest(format!("{metadata}\n{relays:?}")));
-        let account = store.account(handle)?;
-        if account.last_profile_hash.as_ref() == Some(&hash)
-            && !is_stale(account.last_profile_sync_at, now)
-        {
+        let hash = hex::encode(Sha256::digest(format!("{relays:?}")));
+        if !resend && store.account(handle)?.last_relay_list_hash.as_ref() == Some(&hash) {
             return Ok(());
         }
         let keys = self.mnemonic.derive_keys(handle)?;
         self.publisher
-            .publish_profile(&keys, &metadata)
-            .await
-            .with_context(|| format!("Failed to publish the profile of @{handle}"))?;
-        self.publisher
             .publish_relay_list(&keys, relays)
             .await
             .with_context(|| format!("Failed to publish the relay list of @{handle}"))?;
-        store.record_profile_sync(handle, &hash, now)?;
-        info!("Published the profile of @{handle}");
+        store.record_relay_list(handle, &hash)?;
+        info!("Published the relay list of @{handle}");
+        Ok(())
+    }
+
+    /// Publish the profile and relay list if they changed or were last sent over a day ago. Once
+    /// both are out, nothing is left of a profile that was queued before.
+    async fn sync_profile(&self, store: &Store, profile: &AuthorProfile, now: i64) -> Result<()> {
+        let handle = &profile.handle;
+        let metadata = format_profile(profile);
+        let hash = hex::encode(Sha256::digest(&metadata));
+        let account = store.account(handle)?;
+        let is_unchanged = account.last_profile_hash.as_ref() == Some(&hash);
+        let is_due = !is_unchanged || is_stale(account.last_profile_sync_at, now);
+        if is_due {
+            let keys = self.mnemonic.derive_keys(handle)?;
+            self.publisher
+                .publish_profile(&keys, &metadata)
+                .await
+                .with_context(|| format!("Failed to publish the profile of @{handle}"))?;
+            store.record_profile_sync(handle, &hash, now)?;
+            info!("Published the profile of @{handle}");
+        }
+        self.sync_relay_list(store, handle, is_due && is_unchanged)
+            .await?;
+        if let Some(json) = &account.pending_profile_json {
+            store.clear_pending_profile(handle, json)?;
+        }
         Ok(())
     }
 
     /// Fetch and publish the profile once a day, or after an hour if that failed: each fetch can
-    /// cost money, so a failure must not repeat it on every poll.
+    /// cost money, so a failure must not repeat it on every poll. FxTwitter fills in for a source
+    /// without profiles.
     async fn refresh_profile(
         &self,
         store: &Store,
@@ -179,22 +261,37 @@ impl Outbox {
         handle: &str,
         now: i64,
     ) -> Result<()> {
+        // Apart from the profile, which may not be due or not be available.
+        if let Err(error) = self.sync_relay_list(store, handle, false).await {
+            warn!("{error:#}");
+        }
         let account = store.account(handle)?;
         if !is_stale(account.last_profile_sync_at, now) {
             return Ok(());
         }
         let result = async {
-            let profile = match source.fetch_profile(handle).await? {
-                Some(profile) => profile,
-                // Without profile data, publish the mirror disclaimer once, and never over a
-                // fuller profile from an earlier source.
-                None if account.last_profile_hash.is_some() => return Ok(()),
-                None => AuthorProfile {
+            let author_id = account.author_id.as_deref();
+            let mut found = source.fetch_profile(handle, author_id).await;
+            if let (Ok(None), Some(client), Some(_)) = (&found, &self.profiles, author_id) {
+                found = client.fetch_profile(handle, author_id).await;
+            }
+            if let Ok(Some(profile)) = &found {
+                // An older queued profile must not replace this one later.
+                if account.pending_profile_json.is_some() {
+                    store.save_pending_profile(profile)?;
+                }
+                return self.sync_profile(store, profile, now).await;
+            }
+            // Without profile data, publish the queued profile or else the mirror disclaimer once,
+            // and never over a fuller profile from an earlier source.
+            if account.last_profile_hash.is_none() {
+                let profile = queued_profile(&account)?.unwrap_or_else(|| AuthorProfile {
                     handle: handle.to_owned(),
                     ..Default::default()
-                },
-            };
-            self.sync_profile(store, &profile, now).await
+                });
+                self.sync_profile(store, &profile, now).await?;
+            }
+            found.map(|_| ())
         }
         .await;
         if result.is_err() {
@@ -203,6 +300,15 @@ impl Outbox {
         }
         result
     }
+}
+
+fn queued_profile(account: &Account) -> Result<Option<AuthorProfile>> {
+    account
+        .pending_profile_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .context("Queued profile is unreadable")
 }
 
 fn is_stale(last_sync_at: Option<i64>, now: i64) -> bool {
@@ -225,6 +331,7 @@ pub async fn ingest_account(
     handle: &str,
     now: i64,
 ) -> Result<usize> {
+    let clock = Clock::start(now);
     match fetch_new_posts(config, store, source, handle).await {
         Ok(posts) => {
             let next_poll_at = now + i64::from(config.poll_interval_secs);
@@ -234,7 +341,7 @@ pub async fn ingest_account(
             Ok(inserted)
         }
         Err(error) => {
-            store.record_poll_failure(handle, now)?;
+            store.record_poll_failure(handle, clock.now())?;
             Err(error.context(format!("Failed to fetch the timeline of @{handle}")))
         }
     }
@@ -252,6 +359,7 @@ async fn fetch_new_posts(
         .map(|last| last - i64::from(config.overlap_secs));
     let mut query = TimelineQuery {
         handle: handle.to_owned(),
+        author_id: account.author_id,
         since_timestamp: since,
         since_id: account.last_post_id,
         limit: config.max_posts_per_poll,
@@ -294,9 +402,10 @@ pub async fn ingest_all(
     source: &dyn PostSource,
     now: i64,
 ) -> Result<usize> {
+    let clock = Clock::start(now);
     let mut failed = 0;
     for handle in &config.accounts {
-        if let Err(error) = ingest_account(config, store, source, handle, now).await {
+        if let Err(error) = ingest_account(config, store, source, handle, clock.now()).await {
             error!("{error:#}");
             failed += 1;
         }
@@ -327,7 +436,7 @@ pub fn preview_pending(config: &Config, store: &Store, now: i64) -> Result<Vec<N
         Err(_) => KnownAccounts::new(),
     };
     store
-        .pending_posts(now, usize::MAX)?
+        .pending_posts(now)?
         .iter()
         .map(|queued| {
             let post: CanonicalPost = serde_json::from_str(&queued.canonical_json)

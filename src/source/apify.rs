@@ -180,7 +180,11 @@ impl PostSource for ApifySource {
         })
     }
 
-    async fn fetch_profile(&self, handle: &str) -> Result<Option<AuthorProfile>> {
+    async fn fetch_profile(
+        &self,
+        handle: &str,
+        _author_id: Option<&str>,
+    ) -> Result<Option<AuthorProfile>> {
         if self.preset != ApifyPreset::AutomationLab {
             return Ok(None);
         }
