@@ -129,7 +129,7 @@ impl Outbox {
         store: &Store,
         profile: &AuthorProfile,
         now: i64,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         let handle = &profile.handle;
         let metadata = format_profile(profile);
         let relays = &self.relays;
@@ -138,7 +138,7 @@ impl Outbox {
         if account.last_profile_hash.as_ref() == Some(&hash)
             && !is_stale(account.last_profile_sync_at, now)
         {
-            return Ok(false);
+            return Ok(());
         }
         let keys = self.mnemonic.derive_keys(handle)?;
         self.publisher
@@ -151,7 +151,7 @@ impl Outbox {
             .with_context(|| format!("Failed to publish the relay list of @{handle}"))?;
         store.record_profile_sync(handle, &hash, now)?;
         info!("Published the profile of @{handle}");
-        Ok(true)
+        Ok(())
     }
 
     /// Fetch and publish the profile once a day; each fetch can cost money.
@@ -176,8 +176,7 @@ impl Outbox {
                 ..Default::default()
             },
         };
-        self.sync_profile(store, &profile, now).await?;
-        Ok(())
+        self.sync_profile(store, &profile, now).await
     }
 }
 
