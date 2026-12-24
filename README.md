@@ -13,7 +13,7 @@ its posts, media and profile published to the relays you choose.
 ## Quick start
 
 ```bash
-cargo install --path .        # or: nix build
+cargo install --path .        # needs Rust 1.88 or newer; or: nix build
 
 nostrweet init-config         # writes nostrweet.toml; set your accounts and relays
 export APIFY_TOKEN="..."
@@ -78,6 +78,9 @@ source ──> ingest ──> SQLite outbox ──> publish ──> relays
 ```
 
 Each poll starts one hour before the newest known post, to catch posts that were indexed late.
+If a page does not reach that far back, larger ones are fetched, up to 1,000 posts. A longer gap
+is logged as a warning and not filled.
+
 Notes keep the original post date and link back to the post on X in an `r` tag, which is also
 how existing copies are found on relays.
 
