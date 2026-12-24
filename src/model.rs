@@ -13,6 +13,9 @@ pub struct CanonicalPost {
     pub author_handle: String,
     #[serde(default)]
     pub author_name: Option<String>,
+    /// Numeric X user id, which survives a change of handle.
+    #[serde(default)]
+    pub author_id: Option<String>,
     /// UTC Unix seconds.
     pub created_at: i64,
     /// Text as the source returned it (HTML entities included). Empty for media-only posts.
@@ -90,6 +93,8 @@ pub struct AuthorProfile {
 #[derive(Debug, Clone)]
 pub struct TimelineQuery {
     pub handle: String,
+    /// Numeric X user id, once a post of the account has been seen.
+    pub author_id: Option<String>,
     pub since_timestamp: Option<i64>,
     pub since_id: Option<String>,
     pub limit: usize,

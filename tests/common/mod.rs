@@ -221,6 +221,7 @@ pub fn post(id: &str, handle: &str, created_at: i64, text: &str) -> CanonicalPos
         source: "test".to_owned(),
         author_handle: handle.to_owned(),
         author_name: None,
+        author_id: None,
         created_at,
         text: text.to_owned(),
         url: post_url(Some(handle), id),

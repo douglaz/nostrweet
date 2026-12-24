@@ -114,6 +114,7 @@ fn post(source: &str, item: &Value, fallback_handle: Option<&str>) -> Result<Can
         source: source.to_owned(),
         author_handle,
         author_name: string(item, &["/author/name", "/user/name", "/authorName"]),
+        author_id: author_id(item),
         created_at,
         text,
         links,
@@ -182,13 +183,30 @@ fn text(item: &Value) -> String {
 fn post_id(item: &Value) -> Option<String> {
     string(item, &["/id_str", "/tweet_id", "/tweetId", "/id"])
         .or_else(|| Some(status_url_parts(item)?.1))
-        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()))
+        .filter(|id| is_numeric_id(id))
 }
 
 fn author_handle(item: &Value) -> Option<String> {
     string(item, HANDLE)
         .or_else(|| Some(status_url_parts(item)?.0))
         .and_then(|handle| normalize_handle(&handle).ok())
+}
+
+fn author_id(item: &Value) -> Option<String> {
+    string(
+        item,
+        &[
+            "/author/rest_id",
+            "/author/id_str",
+            "/author/id",
+            "/user/id_str",
+        ],
+    )
+    .filter(|id| is_numeric_id(id))
+}
+
+fn is_numeric_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())
 }
 
 /// `(handle, id)` from `https://x.com/<handle>/status/<id>`.

@@ -252,6 +252,7 @@ async fn fetch_new_posts(
         .map(|last| last - i64::from(config.overlap_secs));
     let mut query = TimelineQuery {
         handle: handle.to_owned(),
+        author_id: account.author_id,
         since_timestamp: since,
         since_id: account.last_post_id,
         limit: config.max_posts_per_poll,

@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
 use std::path::Path;
 use std::time::Duration;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE accounts (
@@ -18,7 +18,9 @@ CREATE TABLE accounts (
     last_profile_hash    TEXT,
     last_profile_sync_at INTEGER,
     consecutive_failures INTEGER NOT NULL DEFAULT 0,
-    next_poll_at         INTEGER NOT NULL DEFAULT 0
+    next_poll_at         INTEGER NOT NULL DEFAULT 0,
+    author_id            TEXT,
+    last_relay_list_hash TEXT
 );
 CREATE TABLE posts (
     post_id        TEXT PRIMARY KEY,
@@ -50,6 +52,11 @@ CREATE TABLE media_cache (
 CREATE INDEX media_cache_sha256 ON media_cache (sha256);
 ";
 
+const MIGRATE_1_TO_2: &str = "
+ALTER TABLE accounts ADD COLUMN author_id TEXT;
+ALTER TABLE accounts ADD COLUMN last_relay_list_hash TEXT;
+";
+
 pub struct Store {
     conn: Connection,
 }
@@ -61,6 +68,8 @@ pub struct Account {
     pub last_profile_hash: Option<String>,
     pub last_profile_sync_at: Option<i64>,
     pub next_poll_at: i64,
+    pub author_id: Option<String>,
+    pub last_relay_list_hash: Option<String>,
 }
 
 /// A post waiting to be published. The JSON is decoded by the publisher, so one unreadable
@@ -127,19 +136,22 @@ impl Store {
             .context("Failed to set the busy timeout")?;
         conn.pragma_update(None, "foreign_keys", "ON")
             .context("Failed to enable foreign keys")?;
-        // An immediate transaction, so two processes cannot both create the schema.
+        // An immediate transaction, so two processes cannot both create or migrate the schema.
         conn.execute_batch("BEGIN IMMEDIATE")
             .context("Failed to lock the database")?;
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .context("Failed to read the schema version")?;
-        match version {
-            0 => conn
-                .execute_batch(&format!("{SCHEMA} PRAGMA user_version = {SCHEMA_VERSION};"))
-                .context("Failed to create the schema")?,
-            SCHEMA_VERSION => {}
+        let changes = match version {
+            0 => SCHEMA,
+            1 => MIGRATE_1_TO_2,
+            SCHEMA_VERSION => "",
             _ => bail!("Database schema version {version} is not supported by this build"),
-        }
+        };
+        conn.execute_batch(&format!(
+            "{changes} PRAGMA user_version = {SCHEMA_VERSION};"
+        ))
+        .with_context(|| format!("Failed to update the schema from version {version}"))?;
         conn.execute_batch("COMMIT")
             .context("Failed to commit the schema")?;
         Ok(Self { conn })
@@ -149,7 +161,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT last_post_id, last_post_ts, last_profile_hash, last_profile_sync_at,
-                        next_poll_at
+                        next_poll_at, author_id, last_relay_list_hash
                  FROM accounts WHERE handle = ?1",
                 [handle],
                 |row| {
@@ -159,6 +171,8 @@ impl Store {
                         last_profile_hash: row.get(2)?,
                         last_profile_sync_at: row.get(3)?,
                         next_poll_at: row.get(4)?,
+                        author_id: row.get(5)?,
+                        last_relay_list_hash: row.get(6)?,
                     })
                 },
             )
@@ -177,10 +191,19 @@ impl Store {
         Ok(())
     }
 
-    /// Queue a post unless it is already known. Returns whether it was new.
+    /// Queue a post unless it is already known, and remember the id of its author.
+    /// Returns whether it was new.
     pub fn upsert_post(&self, post: &CanonicalPost, now: i64) -> Result<bool> {
         let id = &post.id;
         self.ensure_account(&post.author_handle)?;
+        if let Some(author_id) = &post.author_id {
+            self.conn
+                .execute(
+                    "UPDATE accounts SET author_id = ?2 WHERE handle = ?1 AND author_id IS NOT ?2",
+                    params![post.author_handle, author_id],
+                )
+                .with_context(|| format!("Failed to store the author id of post {id}"))?;
+        }
         let canonical = serde_json::to_string(post)
             .with_context(|| format!("Failed to serialize post {id}"))?;
         let inserted = self
@@ -499,6 +522,58 @@ mod tests {
             last_error: Some("boom".to_owned()),
         };
         assert_eq!(store.status_summary()?, [expected]);
+        Ok(())
+    }
+
+    #[test]
+    fn migrates_version_1_without_losing_anything() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("test.db");
+        let old = Connection::open(&path)?;
+        old.execute_batch(include_str!("../tests/fixtures/schema-v1.sql"))?;
+        old.execute_batch(
+            "INSERT INTO accounts VALUES ('nasa', '2', 200, 1000, 'hash', 900, 3, 1900);
+             INSERT INTO posts (post_id, handle, source, created_at, canonical_json, raw_json,
+                                status, attempts, next_retry_at, last_error, fetched_at)
+             VALUES ('1', 'nasa', 'test', 100, '{\"id\":\"1\"}', 'null',
+                     'failed', 2, 50, 'boom', 10),
+                    ('2', 'nasa', 'test', 200, '{}', 'null', 'published', 0, 0, NULL, 10);
+             INSERT INTO media_cache VALUES ('https://a.example/a', 'ab', NULL, 1, 'https://b', 5);",
+        )?;
+        drop(old);
+
+        // A dry run reads a copy, which must be migrated as well.
+        assert_eq!(pending_ids(&Store::snapshot(&path)?, 50)?, ["1"]);
+        // Opening twice: the migration must not run again.
+        for _ in 0..2 {
+            let store = Store::open(&path)?;
+            let expected = Account {
+                last_post_id: Some("2".to_owned()),
+                last_post_ts: Some(200),
+                last_profile_hash: Some("hash".to_owned()),
+                last_profile_sync_at: Some(900),
+                next_poll_at: 1900,
+                author_id: None,
+                last_relay_list_hash: None,
+            };
+            assert_eq!(store.account("nasa")?, expected);
+            let queued = store.pending_posts(50, 10)?;
+            assert_eq!((queued.len(), queued[0].attempts), (1, 2));
+            assert_eq!(queued[0].canonical_json, r#"{"id":"1"}"#);
+            let status = &store.status_summary()?[0];
+            assert_eq!((status.published, status.failed), (1, 1));
+            assert_eq!(status.last_error.as_deref(), Some("boom"));
+            assert!(store.media_by_url("https://a.example/a")?.is_some());
+        }
+
+        // The migrated database works like a new one.
+        let store = Store::open(&path)?;
+        let mut known = post("2", 200)?;
+        known.author_id = Some("900000001".to_owned());
+        assert!(!store.upsert_post(&known, 0)?);
+        store.upsert_post(&post("3", 300)?, 0)?;
+        let author_id = store.account("nasa")?.author_id;
+        assert_eq!(author_id.as_deref(), Some("900000001"), "kept by post 3");
         Ok(())
     }
 

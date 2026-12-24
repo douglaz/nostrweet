@@ -112,6 +112,7 @@ fn danek_payload() -> Result<()> {
     assert_eq!(posts[0].id, "3001");
     assert_eq!(posts[0].author_handle, "orbitlab_demo");
     assert_eq!(posts[0].author_name.as_deref(), Some("Orbit Lab Demo"));
+    assert_eq!(posts[0].author_id.as_deref(), Some("900000001"));
     assert_eq!(posts[0].created_at, 1_768_046_400);
     assert!(posts[0].text.len() > 280 && posts[0].text.ends_with("End of the log."));
     assert_eq!(posts[1].mentions, ["cometclub_demo"]);
@@ -198,6 +199,7 @@ async fn sends_each_actor_its_own_input() -> Result<()> {
         let source = ApifySource::new(preset, &server.url, "token")?;
         let query = TimelineQuery {
             handle: "nasa".to_owned(),
+            author_id: None,
             since_timestamp,
             since_id: None,
             limit: 5,
@@ -243,6 +245,7 @@ async fn fetches_profiles() -> Result<()> {
 async fn classifies_http_errors() -> Result<()> {
     let query = TimelineQuery {
         handle: "nasa".to_owned(),
+        author_id: None,
         since_timestamp: None,
         since_id: None,
         limit: 5,
