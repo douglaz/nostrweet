@@ -57,9 +57,12 @@ the environment and are never accepted as flags:
 
 | `preset` | Apify actor | Profiles | Only fetches new posts |
 |----------|-------------|----------|------------------------|
-| `automation-lab` | `automation-lab/twitter-scraper` | yes | by day |
+| `danek` (default) | `danek/twitter-timeline-ppr` | no | no, always the newest posts |
 | `apidojo-lite` | `apidojo/twitter-scraper-lite` | no | by day |
-| `danek` | `danek/twitter-timeline-ppr` | no | no, always the newest posts |
+| `automation-lab` | `automation-lab/twitter-scraper` | yes | by day |
+
+`danek` is timeline-only: it returns no bio or other profile data. `automation-lab` may return 0
+posts without X cookies, which nostrweet does not send; try it with `sync --dry-run` first.
 
 Without profile data, an account gets a minimal profile that says it is a mirror. To add a
 source, implement `PostSource` (`src/source/mod.rs`) and add it to `SourceConfig`

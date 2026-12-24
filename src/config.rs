@@ -55,7 +55,7 @@ pub enum SourceConfig {
 impl Default for SourceConfig {
     fn default() -> Self {
         Self::Apify {
-            preset: ApifyPreset::AutomationLab,
+            preset: ApifyPreset::DanekTimeline,
             base_url: default_apify_url(),
         }
     }
@@ -199,6 +199,16 @@ mod tests {
     fn example_config_is_valid() -> Result<()> {
         let config = Config::parse(EXAMPLE, |_| None)?;
         assert_eq!(config.accounts, ["nasa"]);
+        for source in [&config.source, &SourceConfig::default()] {
+            let is_danek = matches!(
+                source,
+                SourceConfig::Apify {
+                    preset: ApifyPreset::DanekTimeline,
+                    ..
+                }
+            );
+            assert!(is_danek, "{source:?}");
+        }
         assert!(
             config.mnemonic().is_err(),
             "the example must hold no secret"

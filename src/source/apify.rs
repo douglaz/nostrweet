@@ -20,11 +20,11 @@ const TIMEOUT: Duration = Duration::from_secs(330);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApifyPreset {
-    /// `automation-lab/twitter-scraper` (also provides profiles)
+    /// `automation-lab/twitter-scraper` (has profiles, but may find 0 posts without cookies)
     AutomationLab,
     /// `apidojo/twitter-scraper-lite`
     ApidojoLite,
-    /// `danek/twitter-timeline-ppr`
+    /// `danek/twitter-timeline-ppr` (default; timeline only, no profiles)
     #[serde(rename = "danek")]
     #[value(name = "danek")]
     DanekTimeline,

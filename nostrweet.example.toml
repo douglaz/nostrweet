@@ -22,8 +22,10 @@ max_posts_per_poll = 50
 
 [source]
 type = "apify"
-# automation-lab (also mirrors profiles), apidojo-lite or danek
-preset = "automation-lab"
+# danek: timeline only, so profiles are mirrored without a bio or picture
+# apidojo-lite: no profiles either
+# automation-lab: has profiles, but may return 0 posts because it runs without X cookies
+preset = "danek"
 
 # Or replay a local JSON file:
 # [source]
