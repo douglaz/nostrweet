@@ -44,8 +44,9 @@ All commands read `nostrweet.toml`, or the file given with `--config`.
 
 ## Configuration
 
-[`nostrweet.example.toml`](nostrweet.example.toml) documents every setting. Secrets come from
-the environment and are never accepted as flags:
+[`nostrweet.example.toml`](nostrweet.example.toml) shows the common settings. Secrets are
+recommended via environment variables (which override optional TOML fields) and are never accepted
+as CLI flags:
 
 | Variable | Purpose |
 |----------|---------|
