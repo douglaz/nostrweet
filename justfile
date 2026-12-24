@@ -25,15 +25,15 @@ test:
 
 # Check code without building
 check:
-    cargo check --workspace --all-targets
+    cargo check --all-targets
 
 # Run clippy lints
 clippy:
-    cargo clippy --workspace --all-targets --all-features -- --deny warnings
+    cargo clippy --all-targets --all-features -- --deny warnings
 
 # Fix clippy warnings automatically
 clippy-fix:
-    cargo clippy --workspace --all-targets --all-features --fix
+    cargo clippy --all-targets --all-features --fix
 
 # Format all code
 format:
@@ -63,41 +63,13 @@ clean:
 install:
     cargo install --path .
 
-# Run comprehensive checks before PR
-pre-commit: format format-check clippy test
-    @echo "✅ All checks passed!"
+# Run the full local gate (fmt, clippy, tests)
+final-check:
+    ./scripts/ci-local.sh
 
-# Alias for pre-commit (used in CI)
-final-check: pre-commit
-
-# Check for typos (placeholder - requires typos tool)
-typos:
-    @echo "⚠️  Typos check not configured. Install 'typos' tool if needed."
+# Format, then run the full local gate
+pre-commit: format final-check
 
 # Update dependencies
 update:
     cargo update
-
-# Build integration tests
-build-integration-tests:
-    cargo build -p nostrweet-integration-tests
-
-# Run all integration tests
-integration-test: build
-    cd crates/nostrweet-integration-tests && cargo run -- --twitter-token "$TWITTER_BEARER_TOKEN" run-all
-
-# Run a specific integration test
-integration-test-single TEST: build
-    cd crates/nostrweet-integration-tests && cargo run -- --twitter-token "$TWITTER_BEARER_TOKEN" run --test {{TEST}}
-
-# Run integration tests with custom relay port
-integration-test-port PORT: build
-    cd crates/nostrweet-integration-tests && cargo run -- --twitter-token "$TWITTER_BEARER_TOKEN" --relay-port {{PORT}} run-all
-
-# Run integration tests keeping relay running
-integration-test-debug: build
-    cd crates/nostrweet-integration-tests && cargo run -- --twitter-token "$TWITTER_BEARER_TOKEN" --keep-relay --verbose run-all
-
-# Clean up integration test artifacts
-integration-cleanup:
-    cd crates/nostrweet-integration-tests && cargo run -- cleanup

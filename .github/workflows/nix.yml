@@ -179,7 +179,7 @@ jobs:
             echo 'Platform:' \$(rustc -vV | grep host)
 
             # Try a simple build
-            cargo check --workspace
+            cargo check
             echo '✅ Cargo check successful on Linux'
           "
 

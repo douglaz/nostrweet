@@ -40,18 +40,9 @@ jobs:
       - name: Run clippy lints
         run: nix develop -c just clippy
 
-      - name: Check for typos
-        run: nix develop -c just typos
-        # Continue on failure for typos (informational)
-        continue-on-error: true
-
   test:
     name: Test
     runs-on: ubuntu-latest
-    # Prevent concurrent test runs to avoid conflicts
-    concurrency:
-      group: test-${{ github.workflow }}-${{ github.ref }}
-      cancel-in-progress: false
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,24 +52,9 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      - name: Build project
-        run: nix develop -c just build
-
-      - name: Run unit tests
-        run: nix develop -c cargo test --lib
-        timeout-minutes: 5
-
-      - name: Run workspace tests (excluding network integration crate)
-        # Run tests sequentially with --test-threads=1 to prevent conflicts
-        run: nix develop -c cargo test --workspace --tests --exclude nostrweet-integration-tests -- --test-threads=1
-        timeout-minutes: 10
-
-      - name: Run doc tests
-        run: nix develop -c cargo test --doc
-        timeout-minutes: 5
-
-  # Integration tests moved to separate workflow: .github/workflows/integration-tests.yml
-  # They run on push, PR, schedule, and manual trigger
+      - name: Run tests
+        run: nix develop -c cargo test
+        timeout-minutes: 15
 
   build:
     name: Build
@@ -98,12 +74,7 @@ jobs:
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
       - name: Build for ${{ matrix.target }}
-        run: |
-          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-musl" ]; then
-            nix develop -c cargo build --release --target ${{ matrix.target }}
-          else
-            nix develop -c cargo build --release --target ${{ matrix.target }}
-          fi
+        run: nix develop -c cargo build --release --target ${{ matrix.target }}
 
       - name: Upload binary artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -127,8 +98,8 @@ jobs:
       - name: Install Nix
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
-      - name: Run final checks (lint + clippy + tests)
-        run: nix develop -c just final-check
+      - name: Run the local gate
+        run: nix develop -c ./scripts/ci-local.sh
 
   # Security audit job
   audit:

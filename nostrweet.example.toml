@@ -1,0 +1,40 @@
+# nostrweet configuration. Secrets belong in the environment:
+#   NOSTRWEET_MNEMONIC  BIP39 phrase every account key is derived from (back it up!)
+#   APIFY_TOKEN         Apify API token
+
+# X accounts to mirror.
+accounts = ["nasa"]
+
+# Relays to publish to.
+relays = ["wss://relay.damus.io", "wss://nos.lol"]
+
+# SQLite database with the outbox and cursors.
+database = "nostrweet.db"
+
+# How often the daemon polls each account.
+poll_interval_secs = 900
+
+# Every poll looks this far behind the newest known post, for posts indexed late.
+overlap_secs = 3600
+
+# Posts requested per poll. More are fetched when a poll does not reach the previous one.
+max_posts_per_poll = 50
+
+[source]
+type = "apify"
+# danek: timeline only, so profiles are mirrored without a bio or picture
+# apidojo-lite: no profiles either
+# automation-lab: has profiles, but may return 0 posts because it runs without X cookies
+preset = "danek"
+
+# Or replay a local JSON file:
+# [source]
+# type = "fixture"
+# path = "posts.json"
+
+[media]
+# Tried in order. Without servers, notes link to the original media URLs.
+blossom_servers = []
+# true: retry a post later rather than fall back to the original media URL.
+require_blossom = false
+max_size_mb = 50

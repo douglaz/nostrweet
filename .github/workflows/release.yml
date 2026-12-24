@@ -124,7 +124,7 @@ jobs:
           # Copy documentation
           cp ../../../README.md "$PACKAGE"/
           cp ../../../LICENSE "$PACKAGE"/
-          cp ../../../CONVENTIONS.md "$PACKAGE"/
+          cp ../../../nostrweet.example.toml "$PACKAGE"/
           
           # Create install script
           cat > "$PACKAGE"/install.sh << 'EOF'
@@ -214,7 +214,7 @@ jobs:
           NOTES: |
             ## 🐦➡️🟣 Nostrweet ${{ needs.prepare.outputs.version }}
             
-            A Rust CLI tool for downloading tweets and publishing them to Nostr relays.
+            Mirrors X (Twitter) posts, media and profiles to Nostr relays.
             
             ### 📦 Installation
             
@@ -231,26 +231,15 @@ jobs:
             
             ### 🚀 Quick Start
             
-            1. Set your Twitter API token:
-               ```bash
-               export TWITTER_BEARER_TOKEN=your_token_here
-               ```
+            ```bash
+            ./nostrweet init-config   # then edit nostrweet.toml
+            export APIFY_TOKEN=...
+            export NOSTRWEET_MNEMONIC="..."
+            ./nostrweet sync --dry-run
+            ./nostrweet daemon
+            ```
             
-            2. Download a tweet:
-               ```bash
-               ./nostrweet fetch-tweet 1234567890
-               ```
-            
-            3. Post to Nostr:
-               ```bash
-               ./nostrweet post-tweet-to-nostr 1234567890 --relays wss://relay.example.com
-               ```
-            
-            ### 📖 Documentation
-            
-            - [User Guide](https://github.com/${{ github.repository }}/blob/${{ needs.prepare.outputs.version }}/README.md)
-            - [Code Conventions](https://github.com/${{ github.repository }}/blob/${{ needs.prepare.outputs.version }}/CONVENTIONS.md)
-            - [API Documentation](https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/)
+            See the [README](https://github.com/${{ github.repository }}/blob/${{ needs.prepare.outputs.version }}/README.md) for details.
             
             ---
             
@@ -277,17 +266,15 @@ jobs:
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ needs.prepare.outputs.version }}
-          DOCS_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
         run: |
           if [ -n "$DISCORD_WEBHOOK_URL" ]; then
-            jq -n --arg version "$VERSION" --arg release "$RELEASE_URL" --arg docs "$DOCS_URL" '{
+            jq -n --arg version "$VERSION" --arg release "$RELEASE_URL" '{
               embeds: [{
                 title: "🚀 New Nostrweet Release",
                 description: "Version \($version) has been released!",
                 color: 5763719,
                 fields: [
-                  {name: "📦 Download", value: "[Release Page](\($release))", inline: true},
-                  {name: "📖 Docs", value: "[Documentation](\($docs))", inline: true}
+                  {name: "📦 Download", value: "[Release Page](\($release))", inline: true}
                 ],
                 timestamp: (now | todate)
               }]

@@ -1,0 +1,38 @@
+[
+  {
+    "id": "1901",
+    "url": "https://x.com/NASA/status/1901",
+    "text": "Rockets &amp; stars 🚀 are &lt;3 — olá, 世界 https://t.co/abc",
+    "createdAt": "2026-01-10T12:00:00.000Z",
+    "authorUsername": "NASA",
+    "authorName": "NASA",
+    "likeCount": 10,
+    "retweetCount": 2,
+    "isRetweet": false,
+    "mediaUrls": [],
+    "hashtags": [],
+    "mentions": ["NASAHubble"]
+  },
+  {
+    "id": "1902",
+    "url": "https://x.com/NASA/status/1902",
+    "text": "",
+    "createdAt": "2026-01-10T13:00:00.000Z",
+    "authorUsername": "NASA",
+    "mediaUrls": [
+      "https://pbs.twimg.com/media/A1.jpg",
+      "https://pbs.twimg.com/media/A2?format=png&name=orig"
+    ],
+    "mentions": []
+  },
+  {
+    "id": "1903",
+    "url": "https://x.com/NASA/status/1903",
+    "text": "RT @esa: Lift-off! 🎉",
+    "createdAt": "2026-01-10T14:00:00.000Z",
+    "authorUsername": "NASA",
+    "isRetweet": true,
+    "mediaUrls": []
+  },
+  { "id": "1904", "text": "no creation time", "authorUsername": "NASA" }
+]

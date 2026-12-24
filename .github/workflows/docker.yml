@@ -56,6 +56,11 @@ jobs:
           docker load < ${{ env.NIX_DOCKER_IMAGE }}
           docker images nostrweet
 
+      - name: Smoke test the image
+        run: |
+          docker run --rm nostrweet:latest --version
+          docker run --rm nostrweet:latest --help
+
       - name: Log in to GitHub Container Registry
         if: github.event_name != 'pull_request'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -96,46 +101,3 @@ jobs:
             docker tag nostrweet:latest "$tag"
             docker push "$tag"
           done
-
-  test-image:
-    name: Test Docker Image
-    needs: build-and-push
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    env:
-      REGISTRY: ghcr.io
-
-    steps:
-      - name: Test published image
-        run: |
-          # Pull the image we just pushed
-          echo "Pulling image: ${{ env.REGISTRY }}/${{ github.repository }}:latest"
-          docker pull ${{ env.REGISTRY }}/${{ github.repository }}:latest
-
-          # Test basic functionality
-          echo "Testing --version flag..."
-          docker run --rm ${{ env.REGISTRY }}/${{ github.repository }}:latest --version || true
-
-          echo "Testing --help flag..."
-          docker run --rm ${{ env.REGISTRY }}/${{ github.repository }}:latest --help
-
-          # Test various commands to ensure the binary works
-          echo "Testing decode command..."
-          docker run --rm ${{ env.REGISTRY }}/${{ github.repository }}:latest decode --help
-
-          echo "Testing fetch-tweet command..."
-          docker run --rm ${{ env.REGISTRY }}/${{ github.repository }}:latest fetch-tweet --help
-
-          echo "Testing daemon command..."
-          docker run --rm ${{ env.REGISTRY }}/${{ github.repository }}:latest daemon --help
-
-          # Test with a simple decode operation
-          echo "Testing actual decode operation..."
-          docker run --rm ${{ env.REGISTRY }}/${{ github.repository }}:latest decode invoice "lnbc1" 2>&1 | grep -q "Error" && echo "Expected error for invalid invoice"
-
-          # Show image info
-          echo "Image information:"
-          docker run --rm ${{ env.REGISTRY }}/${{ github.repository }}:latest --version || echo "No version flag"
-          docker images ${{ env.REGISTRY }}/${{ github.repository }}:latest
-
-          echo "✅ Docker image tests completed successfully"

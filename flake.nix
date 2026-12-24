@@ -33,23 +33,16 @@
           };
         in rustPlatformMusl.buildRustPackage {
           pname = "nostrweet";
-          version = "0.1.0";
+          version = "0.2.0";
           src = ./.;
 
-          cargoLock = {
-            lockFile = ./Cargo.lock;
-            outputHashes = {
-              "nostr-0.44.1" = "sha256-I/UrOfCqluP4Ol3lGwZlY4+JbLqLUK+h7SafGtvhO1s=";
-            };
-          };
+          cargoLock.lockFile = ./Cargo.lock;
 
           nativeBuildInputs = with pkgs; [
             pkg-config
             rustToolchainMinimal
             pkgsStatic.stdenv.cc
           ];
-
-          buildInputs = with pkgs; [];
 
           # Musl target configuration
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${pkgs.pkgsStatic.stdenv.cc}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}cc";
@@ -81,7 +74,7 @@
             runHook postInstall
           '';
 
-          doCheck = false; # Tests don't work well with static linking
+          doCheck = false; # CI runs the tests outside the Nix build
 
           # Verify the binary is statically linked
           postInstall = ''
@@ -96,59 +89,31 @@
         packages = rec {
           default = nostrweet;
 
-          # Docker image with static binary and debugging tools
+          # Slim Docker image: the static binary and CA certificates
           docker = pkgs.dockerTools.buildImage {
             name = "nostrweet";
             tag = "latest";
 
             copyToRoot = pkgs.buildEnv {
               name = "image-root";
-              paths = [
-                nostrweet
-                pkgs.bashInteractive
-                pkgs.coreutils
-                pkgs.curl
-                pkgs.cacert
-                pkgs.jq
-                pkgs.netcat
-                pkgs.procps        # Provides ps command
-                pkgs.htop
-                pkgs.vim
-                pkgs.less
-                pkgs.gnugrep       # Provides grep command
-                pkgs.gawk
-                pkgs.gnused
-                pkgs.findutils
-                pkgs.which
-                pkgs.net-tools
-                pkgs.iputils       # Provides ping
-                pkgs.dnsutils      # Provides dig, nslookup
-                pkgs.gnutar
-                pkgs.file
-              ];
-              pathsToLink = [ "/bin" "/etc" "/share" ];
+              paths = [ nostrweet pkgs.cacert ];
+              pathsToLink = [ "/bin" "/etc" ];
             };
 
             config = {
               Entrypoint = [ "/bin/nostrweet" ];
-              Cmd = [];
               WorkingDir = "/data";
               Env = [
-                "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
-                "SYSTEM_CERTIFICATE_PATH=${pkgs.cacert}/etc/ssl/certs"
+                "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
                 "RUST_LOG=info"
-                "NOSTRWEET_OUTPUT_DIR=/data"
               ];
               Volumes = {
                 "/data" = {};
               };
-              ExposedPorts = {};
               Labels = {
-                "org.opencontainers.image.title" = "Nostrweet";
-                "org.opencontainers.image.description" = "Twitter to Nostr bridge - Download tweets and post them to Nostr";
-                "org.opencontainers.image.vendor" = "Nostrweet";
-                "org.opencontainers.image.source" = "https://github.com/${self.owner or "douglaz"}/${self.repo or "nostrweet"}";
-                "org.opencontainers.image.documentation" = "https://github.com/${self.owner or "douglaz"}/${self.repo or "nostrweet"}#readme";
+                "org.opencontainers.image.title" = "nostrweet";
+                "org.opencontainers.image.description" = "Mirror X (Twitter) posts, media and profiles to Nostr relays";
+                "org.opencontainers.image.source" = "https://github.com/douglaz/nostrweet";
                 "org.opencontainers.image.licenses" = "MIT";
               };
             };
@@ -166,13 +131,11 @@
             pkgsStatic.stdenv.cc
             just
             nixpkgs-fmt
-            bc
             coreutils
             findutils
             gnugrep
             gnused
             gh
-            nostr-rs-relay  # Nostr relay for integration tests
           ];
 
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER = "${pkgs.pkgsStatic.stdenv.cc}/bin/${pkgs.pkgsStatic.stdenv.cc.targetPrefix}cc";
