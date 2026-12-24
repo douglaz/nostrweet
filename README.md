@@ -6,7 +6,9 @@ its posts, media and profile published to the relays you choose.
 - **No lost posts.** Posts go into a SQLite outbox before anything is published. A failed
   publish is retried with backoff until a relay accepts it.
 - **No duplicates.** Posts are stored once by id, and relays are checked before publishing.
-- **Pluggable sources.** Three Apify actors or a local JSON file, behind one small trait.
+- **Pluggable sources.** Three Apify actors, the free FxTwitter API or a local JSON file, with an
+  optional fallback from one to another.
+- **Free profiles and single posts.** Both come from FxTwitter, with no token.
 - **Media re-hosting.** Images and videos can be uploaded to Blossom servers.
 - **One secret for all keys.** Account keys are derived from a single BIP39 mnemonic.
 
@@ -22,6 +24,8 @@ export NOSTRWEET_MNEMONIC="twelve or more BIP39 words"
 nostrweet sync --dry-run      # fetch and print the notes, publish nothing
 nostrweet sync                # mirror once
 nostrweet daemon              # keep mirroring
+
+nostrweet fetch https://x.com/nasa/status/123 --dry-run   # one post, no Apify token needed
 ```
 
 `sync --dry-run` still runs the Apify actor, which Apify bills.
@@ -36,6 +40,7 @@ else can recover it.
 | `sync` | Fetch new posts and publish the queue once (`--ingest-only`, `--publish-only`, `--dry-run`) |
 | `daemon` | Poll every account on its own schedule until SIGINT or SIGTERM |
 | `import <file>` | Queue posts from a JSON file (`--preset` for Apify exports, `--publish` to send them) |
+| `fetch <url or id>` | Queue one post from FxTwitter (`--thread` for all of its thread, `--publish` to send the queue and the author's profile, `--dry-run`) |
 | `status` | Show the cursor, queue counts and last error of each account |
 | `retry-failed` | Make failed posts due immediately |
 | `init-config` | Write a commented example configuration |
@@ -56,18 +61,36 @@ as CLI flags:
 
 ### Sources
 
+`[source]` selects where timelines come from. With `type = "apify"`:
+
 | `preset` | Apify actor | Profiles | Only fetches new posts |
 |----------|-------------|----------|------------------------|
 | `danek` (default) | `danek/twitter-timeline-ppr` | no | no, always the newest posts |
 | `apidojo-lite` | `apidojo/twitter-scraper-lite` | no | by day |
 | `automation-lab` | `automation-lab/twitter-scraper` | yes | by day |
 
-`danek` is timeline-only: it returns no bio or other profile data. `automation-lab` may return 0
-posts without X cookies, which nostrweet does not send; try it with `sync --dry-run` first.
+`automation-lab` may return 0 posts without X cookies, which nostrweet does not send; try it with
+`sync --dry-run` first.
 
-Without profile data, an account gets a minimal profile that says it is a mirror. To add a
-source, implement `PostSource` (`src/source/mod.rs`) and add it to `SourceConfig`
+`type = "fxtwitter"` reads timelines from `api.fxtwitter.com`. It is free, but its timelines are
+often unavailable, and reposts are skipped because it does not say when they were made. Use it as
+the first choice of a fallback, which needs `APIFY_TOKEN` as well:
+
+```toml
+[source]
+type = "fallback"
+primary = { type = "fxtwitter" }
+fallback = { type = "apify", preset = "danek" }
+```
+
+To add a source, implement `PostSource` (`src/source/mod.rs`) and add it to `SourceConfig`
 (`src/config.rs`).
+
+### Profiles
+
+When the source has no profile, it is fetched from FxTwitter with the author id found in the posts.
+Set `enabled = false` under `[fxtwitter]` to prevent these requests. Until there is profile data,
+an account gets a minimal profile that says it is a mirror.
 
 ### Media
 

@@ -22,15 +22,25 @@ max_posts_per_poll = 50
 
 [source]
 type = "apify"
-# danek: timeline only, so profiles are mirrored without a bio or picture
-# apidojo-lite: no profiles either
+# danek, apidojo-lite: posts only; profiles come from FxTwitter, see below
 # automation-lab: has profiles, but may return 0 posts because it runs without X cookies
 preset = "danek"
+
+# Or try the free FxTwitter API first, and pay for Apify only when it fails:
+# [source]
+# type = "fallback"
+# primary = { type = "fxtwitter" }
+# fallback = { type = "apify", preset = "danek" }
 
 # Or replay a local JSON file:
 # [source]
 # type = "fixture"
 # path = "posts.json"
+
+[fxtwitter]
+# Fetch bio, pictures and website from FxTwitter when the source has no profiles.
+enabled = true
+base_url = "https://api.fxtwitter.com"
 
 [media]
 # Tried in order. Without servers, notes link to the original media URLs.
