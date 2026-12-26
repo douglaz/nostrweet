@@ -3,15 +3,18 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use jiff::Timestamp;
+use nostr_sdk::prelude::ToBech32;
 use nostrweet::config::{self, Config};
 use nostrweet::format::Note;
+use nostrweet::keys::Mnemonic;
 use nostrweet::media::MediaUploader;
-use nostrweet::model::{AuthorProfile, CanonicalPost, parse_post_id};
+use nostrweet::model::{AuthorProfile, CanonicalPost, normalize_handle, parse_post_id};
 use nostrweet::nostr::NostrSdkPublisher;
 use nostrweet::source::apify::ApifyPreset;
 use nostrweet::source::fixture::FixtureSource;
 use nostrweet::store::Store;
 use nostrweet::sync::{self, Outbox, PublishReport};
+use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -96,6 +99,13 @@ enum Command {
         #[command(flatten)]
         config: ConfigArg,
     },
+    /// Show the derived Nostr public keys (hex and npub) for configured or given accounts
+    Keys {
+        #[command(flatten)]
+        config: ConfigArg,
+        /// Handles to derive keys for (defaults to configured accounts)
+        handles: Vec<String>,
+    },
     /// Write a commented example configuration
     InitConfig {
         #[command(flatten)]
@@ -156,6 +166,7 @@ async fn main() -> Result<()> {
             println!("{count} failed posts are due for retry");
             Ok(())
         }
+        Command::Keys { config, handles } => show_keys(&config.config, &handles),
         Command::InitConfig { config } => init_config(&config.config),
     }
 }
@@ -366,6 +377,44 @@ fn format_time(timestamp: Option<i64>) -> String {
     timestamp
         .and_then(|timestamp| Timestamp::from_second(timestamp).ok())
         .map_or_else(|| "never".to_owned(), |time| time.to_string())
+}
+
+fn show_keys(config_path: &Path, raw_handles: &[String]) -> Result<()> {
+    let (handles, mnemonic) = if raw_handles.is_empty() {
+        let config = Config::load(config_path)?;
+        ensure_accounts(&config)?;
+        let mnemonic = config.mnemonic()?;
+        (config.accounts, mnemonic)
+    } else {
+        let mut seen = BTreeSet::new();
+        let mut handles = Vec::with_capacity(raw_handles.len());
+        for raw in raw_handles {
+            let handle = normalize_handle(raw)?;
+            if seen.insert(handle.clone()) {
+                handles.push(handle);
+            }
+        }
+        let mnemonic = match std::env::var("NOSTRWEET_MNEMONIC")
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+        {
+            Some(phrase) => Mnemonic::parse(&phrase)?,
+            None if config_path.exists() => Config::load(config_path)?.mnemonic()?,
+            None => bail!("Set NOSTRWEET_MNEMONIC to derive the account keys"),
+        };
+        (handles, mnemonic)
+    };
+
+    for handle in handles {
+        let pubkey = mnemonic.derive_keys(&handle)?.public_key();
+        let hex = pubkey.to_hex();
+        let npub = pubkey
+            .to_bech32()
+            .context("Failed to encode public key as npub")?;
+        println!("@{handle}\t{hex}\t{npub}");
+    }
+    Ok(())
 }
 
 fn init_config(path: &Path) -> Result<()> {
