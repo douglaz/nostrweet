@@ -42,6 +42,7 @@ else can recover it.
 | `import <file>` | Queue posts and profiles from a JSON file (`--preset` for Apify exports, `--publish` to send them) |
 | `fetch <url or id>` | Queue one post and its author's profile from FxTwitter (`--thread` for all of its thread, `--publish` to send the queue, `--dry-run`) |
 | `status` | Show the cursor, queue counts and last error of each account |
+| `keys [handles...]` | Print the derived Nostr public keys (`hex` and `npub`) for configured or given accounts |
 | `retry-failed` | Make failed posts due immediately |
 | `init-config` | Write a commented example configuration |
 

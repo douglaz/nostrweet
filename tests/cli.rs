@@ -4,7 +4,7 @@ mod common;
 
 use anyhow::{Context, Result};
 use common::{HttpMock, MNEMONIC, Response};
-use nostr_sdk::prelude::{Client, Filter, Kind, MockRelay};
+use nostr_sdk::prelude::{Client, Filter, Kind, MockRelay, ToBech32};
 use nostrweet::keys::Mnemonic;
 use nostrweet::store::Store;
 use serde_json::Value;
@@ -99,5 +99,53 @@ async fn fetch_previews_queues_and_publishes_without_an_apify_token() -> Result<
         let error = String::from_utf8(failed.stderr)?;
         assert!(error.contains(expected), "{error}");
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn keys_prints_derived_public_keys_from_config_or_args() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mnemonic = Mnemonic::parse(MNEMONIC)?;
+    let nasa = mnemonic.derive_keys("nasa")?;
+    let esa = mnemonic.derive_keys("esa")?;
+    let expected_nasa = format!(
+        "@nasa\t{hex}\t{npub}",
+        hex = nasa.public_key().to_hex(),
+        npub = nasa.public_key().to_bech32()?
+    );
+    let expected_esa = format!(
+        "@esa\t{hex}\t{npub}",
+        hex = esa.public_key().to_hex(),
+        npub = esa.public_key().to_bech32()?
+    );
+
+    // Explicit handles work without any config file, normalize casing/@, and deduplicate.
+    let output = nostrweet(
+        dir.path(),
+        Some(MNEMONIC),
+        &["keys", "@NASA", "esa", "nasa"],
+    )
+    .await?;
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(stdout, format!("{expected_nasa}\n{expected_esa}\n"));
+    assert!(!stdout.contains(&nasa.secret_key().to_secret_hex()));
+    assert!(!stdout.contains("abandon"));
+
+    // Without handles, keys reads accounts from nostrweet.toml.
+    std::fs::write(
+        dir.path().join("nostrweet.toml"),
+        "accounts = ['esa', 'nasa']\nrelays = ['wss://relay.example.com']\n",
+    )?;
+    let output = nostrweet(dir.path(), Some(MNEMONIC), &["keys"]).await?;
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout)?;
+    assert_eq!(stdout, format!("{expected_esa}\n{expected_nasa}\n"));
+
+    // Missing mnemonic fails cleanly without touching any network.
+    let failed = nostrweet(dir.path(), None, &["keys", "nasa"]).await?;
+    assert!(!failed.status.success());
+    let stderr = String::from_utf8(failed.stderr)?;
+    assert!(stderr.contains("NOSTRWEET_MNEMONIC"), "{stderr}");
     Ok(())
 }
